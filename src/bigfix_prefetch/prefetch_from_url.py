@@ -170,7 +170,10 @@ def url_to_prefetch(
         if file_save:
             file_save.close()
             file_save = None
-            os.remove(file_save_path)
+            try:
+                os.remove(file_save_path)
+            except OSError:
+                pass
         raise
     finally:
         if response is not None:

@@ -39,7 +39,7 @@ def add_sha256_prefetch(
     """
 
     # get prefetch type: (block or statement)
-    if "file_size" in prefetch_to_update:
+    if isinstance(prefetch_to_update, dict):
         prefetch_type = prefetch_to_update.get("prefetch_type", "statement")
     else:
         parsed = bigfix_prefetch.prefetch_parse.parse_prefetch(prefetch_to_update)

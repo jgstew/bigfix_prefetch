@@ -2,6 +2,8 @@
 import functions so they can be run as the module
 """
 
+import logging
+
 from . import (
     prefetch,
     prefetch_from_dictionary,
@@ -11,5 +13,8 @@ from . import (
     prefetch_validate,
     prefetches_have_matching_hashes,
 )
+
+# library: leave logging output to the application
+logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 __version__ = "1.2.0"

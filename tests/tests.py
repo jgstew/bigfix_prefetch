@@ -265,6 +265,13 @@ tests_count += 1
 bad_size = dict(KNOWN_PREFETCH, file_size="6")
 assert prefetch.prefetch(bad_size, False) is None
 
+# hashes compare case-insensitively
+tests_count += 1
+upper = dict(KNOWN_PREFETCH)  # type: dict
+upper["file_sha1"] = upper["file_sha1"].upper()
+upper["file_sha256"] = upper["file_sha256"].upper()
+assert prefetch.prefetch(upper, False) is not None
+
 # regression: add_sha256_prefetch keeps the input's spelling
 tests_count += 1
 statement_in = "prefetch a.exe sha1:%s size:5 %s/a.exe" % (
@@ -410,11 +417,16 @@ assert (
 # 4. nothing printed to stdout on success or mismatch
 tests_count += 1
 captured = io.StringIO()
-with contextlib.redirect_stdout(captured):
+captured_err = io.StringIO()
+with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured_err):
     prefetch.prefetch(dict(KNOWN_PREFETCH), False)
     prefetch.prefetch(dict(bad_hash), False)
+    prefetch.prefetch(dict(KNOWN_PREFETCH, download_url=BASE_URL + "/big"), False)
     prefetch.add_sha256_prefetch(statement_in)
 assert captured.getvalue() == "", captured.getvalue()
+# no logging output either unless the application configures a handler
+for log_text in ("do not match", "larger than"):
+    assert log_text not in captured_err.getvalue(), captured_err.getvalue()
 
 # 5. the given name is kept; the URL basename is the fallback
 tests_count += 1
