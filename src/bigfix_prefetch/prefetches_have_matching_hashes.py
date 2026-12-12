@@ -66,7 +66,10 @@ def prefetches_have_matching_hashes(
     ):
         # check if file_sha256 matches
         # pylint: disable=no-else-return
-        if parsed_prefetch_one["file_sha256"] != parsed_prefetch_two["file_sha256"]:
+        if (
+            parsed_prefetch_one["file_sha256"].lower()
+            != parsed_prefetch_two["file_sha256"].lower()
+        ):
             warnings.warn("ERROR: file_sha256 does not match")
             return False
         else:
@@ -81,7 +84,10 @@ def prefetches_have_matching_hashes(
     if ("file_sha1" in parsed_prefetch_one) and ("file_sha1" in parsed_prefetch_two):
         # check file_sha1 matches
         # pylint: disable=no-else-return
-        if parsed_prefetch_one["file_sha1"] != parsed_prefetch_two["file_sha1"]:
+        if (
+            parsed_prefetch_one["file_sha1"].lower()
+            != parsed_prefetch_two["file_sha1"].lower()
+        ):
             warnings.warn("ERROR: SHA1 does not match")
             return False
         else:
