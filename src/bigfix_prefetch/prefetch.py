@@ -12,6 +12,7 @@ This script accepts a prefetch statement, or prefetch block, or a dictionary wit
 # Related:
 #  - https://github.com/jgstew/tools/blob/master/Python/url_to_prefetch.py
 
+import logging
 import os.path
 import site
 import typing
@@ -25,25 +26,52 @@ import bigfix_prefetch.prefetch_parse  # pylint: disable=import-error,wrong-impo
 import bigfix_prefetch.prefetch_validate  # pylint: disable=import-error,wrong-import-position
 import bigfix_prefetch.prefetches_have_matching_hashes  # pylint: disable=import-error,wrong-import-position
 
+LOGGER = logging.getLogger(__name__)
+DEFAULT_TIMEOUT = bigfix_prefetch.prefetch_from_url.DEFAULT_TIMEOUT
 
-def add_sha256_prefetch(prefetch_to_update, save_file=False):
-    """This function will update a prefetch to add sha256"""
+
+def add_sha256_prefetch(
+    prefetch_to_update, save_file=False, verify_tls=True, timeout=DEFAULT_TIMEOUT
+):
+    """This function will update a prefetch to add sha256
+
+    Raises ValueError if the download does not match the prefetch.
+    """
 
     # get prefetch type: (block or statement)
-    parsed = bigfix_prefetch.prefetch_parse.parse_prefetch(prefetch_to_update)
+    if "file_size" in prefetch_to_update:
+        prefetch_type = prefetch_to_update.get("prefetch_type", "statement")
+    else:
+        parsed = bigfix_prefetch.prefetch_parse.parse_prefetch(prefetch_to_update)
+        prefetch_type = parsed["prefetch_type"]
 
     # get updated prefetch: (the False means the file will not be saved to disk)
-    updated_prefetch = bigfix_prefetch.prefetch.prefetch(prefetch_to_update, save_file)
+    updated_prefetch = prefetch(prefetch_to_update, save_file, verify_tls, timeout)
+    if updated_prefetch is None:
+        raise ValueError(
+            "the download does not match the prefetch, sha256 not added: "
+            + str(prefetch_to_update)
+        )
 
-    updated_prefetch["prefetch_type"] = parsed["prefetch_type"]
+    updated_prefetch["prefetch_type"] = prefetch_type
 
     return bigfix_prefetch.prefetch_from_dictionary.prefetch_from_dictionary(
         updated_prefetch
     )
 
 
-def prefetch(prefetch_data: typing.Union[str, dict], save_file=True):
-    """actually prefetch the file and validate the file and prefetch data"""
+def prefetch(
+    prefetch_data: typing.Union[str, dict],
+    save_file=True,
+    verify_tls=True,
+    timeout=DEFAULT_TIMEOUT,
+):
+    """actually prefetch the file and validate the file and prefetch data
+
+    Returns the regenerated prefetch dictionary if the download matches, else None.
+    The download stops once it is larger than the prefetch's size.
+    verify_tls=False turns off TLS certificate checks (not recommended).
+    """
     parsed_prefetch = {}
     file_path = None
 
@@ -56,7 +84,13 @@ def prefetch(prefetch_data: typing.Union[str, dict], save_file=True):
         parsed_prefetch = prefetch_data
     else:
         parsed_prefetch = bigfix_prefetch.prefetch_parse.parse_prefetch(prefetch_data)
-    # NOTE: do the download & validation (url_to_prefetch)
+
+    # keep the given name; fall back on the url's file name
+    file_name = parsed_prefetch.get(
+        "file_name"
+    ) or bigfix_prefetch.prefetch_from_url.filename_from_url(
+        parsed_prefetch["download_url"]
+    )
 
     # if file_path doesn't exist, then use file_name and current directory
     #  if file doesn't exist, then download file there
@@ -66,16 +100,26 @@ def prefetch(prefetch_data: typing.Union[str, dict], save_file=True):
         if "file_path" in parsed_prefetch:
             file_path = parsed_prefetch["file_path"]
         else:
-            file_path = parsed_prefetch["file_name"]
-        print(file_path)
+            file_path = file_name
+        LOGGER.debug("saving download to %s", file_path)
 
     # regenerate the prefetch, then compare.
-    test_prefetch = bigfix_prefetch.prefetch_from_url.url_to_prefetch(
-        parsed_prefetch["download_url"], True, file_path
-    )
+    # read at most size + 1 bytes so a wrong or hostile url cannot send more
+    try:
+        test_prefetch = bigfix_prefetch.prefetch_from_url.url_to_prefetch(
+            parsed_prefetch["download_url"],
+            True,
+            file_path,
+            verify_tls=verify_tls,
+            timeout=timeout,
+            max_size=int(parsed_prefetch["file_size"]),
+        )
+    except bigfix_prefetch.prefetch_from_url.DownloadTooLargeError as err:
+        LOGGER.error("prefetch does not match: %s", err)
+        return None
 
-    print(test_prefetch)
-    print(parsed_prefetch)
+    LOGGER.debug("downloaded: %s", test_prefetch)
+    LOGGER.debug("expected: %s", parsed_prefetch)
 
     # get boolean result of if prefetches match:
     result = (
@@ -85,11 +129,12 @@ def prefetch(prefetch_data: typing.Union[str, dict], save_file=True):
     )
 
     if result:
-        print("prefetches match!")
+        LOGGER.debug("prefetches match")
+        test_prefetch["file_name"] = file_name
         return test_prefetch
 
-    print(
-        "ERROR: FAILED: prefetches do not match! either the prefetch or the download is invalid!"
+    LOGGER.error(
+        "prefetches do not match! either the prefetch or the download is invalid!"
     )
     return None
 
