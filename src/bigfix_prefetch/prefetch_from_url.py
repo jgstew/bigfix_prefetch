@@ -7,6 +7,7 @@ function url_to_prefetch(url) takes
 """
 # NOTE: Consider adding options to cache the file downloads & log/cache the prefetches generated
 
+import logging
 import os.path
 import posixpath
 import ssl
@@ -26,6 +27,17 @@ site.addsitedir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # pylint: disable=wrong-import-position
 from bigfix_prefetch.prefetch_from_dictionary import prefetch_from_dictionary
 
+LOGGER = logging.getLogger(__name__)
+
+# seconds to wait on the connection or between reads before giving up
+DEFAULT_TIMEOUT = 60
+# largest download accepted when the caller does not give a size (10 GiB)
+DEFAULT_MAX_SIZE = 10 * 1024 * 1024 * 1024
+
+
+class DownloadTooLargeError(ValueError):
+    """raised when a download is larger than the size allowed"""
+
 
 def main():
     """Only called if this script is run directly"""
@@ -38,27 +50,96 @@ def main():
         print(prefetch_from_dictionary(url_to_prefetch(example_url, True), "block"))
 
 
-def url_to_prefetch(url, bool_return_dictionary=False, file_save_path=None):
-    """stream down file from url and calculate size & hashes, output BigFix prefetch"""
-    prefetch_dictionary = {}
-    hashes = sha1(), sha256(), md5()
-    # chunksize seems like it could be anything
-    #   it is probably best if it is a multiple of a typical hash block_size
-    #   a larger chunksize is probably best for faster downloads
-    chunksize = max(384000, max(a_hash.block_size for a_hash in hashes))
-    size = 0
-
-    # disable SSL validation due to python CA issues:
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-
-    # NOTE: handle other cases, ensure default name if none set
+def filename_from_url(url):
+    """file name for a url: its basename without any ?query string"""
     filename = posixpath.basename(url)
     # handle case where the url has ? then parameters after the filename
     index = filename.find("?")
     if index != -1:
         filename = filename[:index]
+    return filename
+
+
+def ssl_context(verify_tls=True):
+    """SSL context for downloads: verifies certificates unless verify_tls is False"""
+    ctx = ssl.create_default_context()
+    if verify_tls:
+        try:
+            # add certifi's CA bundle when installed, for pythons with no CA store
+            import certifi  # pylint: disable=import-outside-toplevel
+
+            ctx.load_verify_locations(certifi.where())
+        except (ImportError, IOError, OSError):
+            pass
+    else:
+        # explicit opt-out: the download is no better authenticated than http
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def _content_length(response):
+    """Content-Length of a response as an int, or None"""
+    try:
+        return int(response.info().get("Content-Length"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _read_response(response, max_size, url, hashes, file_save=None):
+    """read the response in chunks into the hashes (and file_save if given)
+
+    Reads at most max_size + 1 bytes and raises DownloadTooLargeError once more
+    than max_size bytes arrive. Returns the number of bytes read.
+    """
+    # chunksize seems like it could be anything
+    #   it is probably best if it is a multiple of a typical hash block_size
+    #   a larger chunksize is probably best for faster downloads
+    chunksize = max(384000, max(a_hash.block_size for a_hash in hashes))
+    size = 0
+    while True:
+        # never read more than max_size + 1 bytes in total
+        chunk = response.read(min(chunksize, max_size + 1 - size))
+        if not chunk:
+            break
+        # get size of chunk and add to existing size
+        size += len(chunk)
+        if size > max_size:
+            raise DownloadTooLargeError(
+                "download is larger than the %d bytes allowed: %s" % (max_size, url)
+            )
+        # add chunk to hash computations
+        for a_hash in hashes:
+            a_hash.update(chunk)
+        # save file if handler
+        if file_save:
+            file_save.write(chunk)
+    return size
+
+
+# pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+def url_to_prefetch(
+    url,
+    bool_return_dictionary=False,
+    file_save_path=None,
+    verify_tls=True,
+    timeout=DEFAULT_TIMEOUT,
+    max_size=None,
+):
+    """stream down file from url and calculate size & hashes, output BigFix prefetch
+
+    verify_tls: check the server's TLS certificate and host name (default True).
+    timeout: seconds to wait to connect and for each read (default 60).
+    max_size: stop and raise DownloadTooLargeError once more than this many
+        bytes arrive (default DEFAULT_MAX_SIZE). At most max_size + 1 are read.
+    """
+    if max_size is None:
+        max_size = DEFAULT_MAX_SIZE
+    prefetch_dictionary = {}
+    hashes = sha1(), sha256(), md5()
+    size = 0
+
+    filename = filename_from_url(url)
     file_save = None
 
     if file_save_path:
@@ -69,28 +150,34 @@ def url_to_prefetch(url, bool_return_dictionary=False, file_save_path=None):
             # pylint: enable=consider-using-with
         else:
             # consider deleting the file?
-            print("WARNING: file already exists")
+            LOGGER.warning("file already exists, not saving: %s", file_save_path)
 
-    # start download process:
-    response = urlopen(url, context=ctx)
-    # NOTE: Get Header If Present for Download Estimate:
-    #               int(req.info().getheader('Content-Length').strip())
-    while True:
-        chunk = response.read(chunksize)
-        if not chunk:
-            break
-        # get size of chunk and add to existing size
-        size += len(chunk)
-        # add chunk to hash computations
-        for a_hash in hashes:
-            a_hash.update(chunk)
-        # save file if handler
+    response = None
+    try:
+        # start download process:
+        response = urlopen(url, context=ssl_context(verify_tls), timeout=timeout)
+
+        content_length = _content_length(response)
+        if content_length is not None and content_length > max_size:
+            raise DownloadTooLargeError(
+                "Content-Length %d is larger than the %d bytes allowed: %s"
+                % (content_length, max_size, url)
+            )
+
+        size = _read_response(response, max_size, url, hashes, file_save)
+    except BaseException:
+        # do not leave a partial download behind
         if file_save:
-            file_save.write(chunk)
-
-    # close file handler if used
-    if file_save:
-        file_save.close()
+            file_save.close()
+            file_save = None
+            os.remove(file_save_path)
+        raise
+    finally:
+        if response is not None:
+            response.close()
+        # close file handler if used
+        if file_save:
+            file_save.close()
 
     prefetch_dictionary["file_name"] = filename
     prefetch_dictionary["file_size"] = size
@@ -102,10 +189,6 @@ def url_to_prefetch(url, bool_return_dictionary=False, file_save_path=None):
     if bool_return_dictionary:
         return prefetch_dictionary
     return prefetch_from_dictionary(prefetch_dictionary)
-
-    # https://www.learnpython.org/en/String_Formatting
-    # return "prefetch %s sha1:%s size:%d %s sha256:%s" % \
-    #            (filename, hashes[0].hexdigest(), size, url, hashes[1].hexdigest())
 
 
 # if called directly, then run this example:

@@ -7,9 +7,9 @@ BigFix Prefetches:
         - int or int(string) greater than 0
     - Must have sha1 if prefetch statement, always expected (except-invalid-prefetch-statement)
         - prefetch blocks do NOT require SHA1 (warn-optional-missing)
-        - string of exactly 40 characters - case insensitive
+        - string of exactly 40 hexadecimal characters - case insensitive
     - Must have sha256 to work with enhanced security (warn-optional-missing)
-        - string of exactly 64 characters - case insensitive
+        - string of exactly 64 hexadecimal characters - case insensitive
 
 If enhanced security is a requirement, then SHA256 warnings become exceptions
 
@@ -17,6 +17,7 @@ MD5 is never used, only provided for use with IOCs or similar weak validation
 """
 
 import os.path
+import re
 import site
 import warnings
 
@@ -26,6 +27,20 @@ site.addsitedir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # import bigfix_prefetch.prefetch_parse  # pylint: disable=import-error,wrong-import-position
 
 from bigfix_prefetch.prefetch_parse import parse_prefetch
+
+# (dictionary key, display name, number of hex characters)
+HASH_LENGTHS = (
+    ("file_sha1", "sha1", 40),
+    ("file_sha256", "sha256", 64),
+)
+
+
+def is_hex_hash(value, length):
+    """True if value is a string of exactly `length` hexadecimal characters"""
+    try:
+        return re.match(r"[0-9A-Fa-f]{%d}\Z" % length, value) is not None
+    except TypeError:
+        return False
 
 
 def validate_prefetch(
@@ -62,17 +77,15 @@ def validate_prefetch(
 
     # print(parsed_bigfix_prefetch)
 
-    # if file_sha1 is present, it must be exactly 40 characters
-    if "file_sha1" in parsed_bigfix_prefetch:
-        if len(parsed_bigfix_prefetch["file_sha1"]) != 40:
-            warnings.warn("ERROR: sha1 not the correct length(40)")
-            return False
-
-    # if files_sha256 is present, it must be exactly 64 characters
-    if "file_sha256" in parsed_bigfix_prefetch:
-        if len(parsed_bigfix_prefetch["file_sha256"]) != 64:
-            warnings.warn("ERROR: sha256 not the correct length(64)")
-            return False
+    # if a hash is present, it must be hexadecimal of the right length
+    for hash_key, hash_name, hash_length in HASH_LENGTHS:
+        if hash_key in parsed_bigfix_prefetch:
+            if not is_hex_hash(parsed_bigfix_prefetch[hash_key], hash_length):
+                warnings.warn(
+                    "ERROR: %s must be exactly %d hexadecimal characters: %r"
+                    % (hash_name, hash_length, parsed_bigfix_prefetch[hash_key])
+                )
+                return False
 
     # file_size must be present
     if "file_size" not in parsed_bigfix_prefetch:
@@ -117,7 +130,6 @@ sha256 is missing but required\n"
             )
             return False
 
-    # future: validate the characters within the hash strings [a-fA-F0-9]
     # future: validate the characters within the name and URL
 
     return True
