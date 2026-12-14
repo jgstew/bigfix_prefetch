@@ -5,12 +5,16 @@ on:
   push:
     paths:
       - "src/**.py"
+      - "tests/**.py"
+      - "pyproject.toml"
       - "setup.cfg"
       - "requirements.txt"
       - ".github/workflows/test_pip.yaml"
   pull_request:
     paths:
       - "src/**.py"
+      - "tests/**.py"
+      - "pyproject.toml"
       - "setup.cfg"
       - "requirements.txt"
       - ".github/workflows/test_pip.yaml"
@@ -61,5 +65,8 @@ jobs:
         shell: bash
         run: pip install $(find "dist" -type f -name "*.whl")
 
+      - name: Install test requirements
+        run: pip install pytest pytest-cov
+
       - name: Run Tests
-        run: python tests/tests.py --test_pip
+        run: python -m pytest --test-pip --cov

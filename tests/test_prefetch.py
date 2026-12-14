@@ -1,0 +1,271 @@
+"""tests for prefetch.prefetch and prefetch.add_sha256_prefetch
+
+All offline: a local HTTP server on 127.0.0.1 or a stand-in for urlopen.
+"""
+
+import hashlib
+import logging
+import ssl
+
+import pytest
+from conftest import KNOWN_BYTES, prefetch_dict_for
+
+from bigfix_prefetch import prefetch as prefetch_module
+from bigfix_prefetch import prefetch_from_url
+from bigfix_prefetch.prefetch import add_sha256_prefetch, prefetch
+
+SHA1 = hashlib.sha1(KNOWN_BYTES).hexdigest()
+SHA256 = hashlib.sha256(KNOWN_BYTES).hexdigest()
+
+
+@pytest.fixture(name="known")
+def fixture_known(server):
+    """a prefetch dict matching KNOWN_BYTES served at /a.exe"""
+    return prefetch_dict_for(KNOWN_BYTES, server.serve("/a.exe", KNOWN_BYTES))
+
+
+# --- prefetch(): verification ---
+
+
+def test_match_returns_regenerated_dict(known):
+    """a matching download returns the regenerated prefetch with sha256"""
+    result = prefetch(dict(known), False)
+    assert result["file_sha256"] == SHA256
+    assert result["file_sha1"] == SHA1
+    assert result["file_size"] == len(KNOWN_BYTES)
+    assert result["download_url"] == known["download_url"]
+
+
+@pytest.mark.parametrize(
+    "field,value", [("file_sha1", "0" * 40), ("file_sha256", "0" * 64)]
+)
+def test_hash_mismatch_returns_none(known, field, value):
+    """a wrong hash returns None"""
+    assert prefetch(dict(known, **{field: value}), False) is None
+
+
+def test_declared_size_larger_than_download_returns_none(known):
+    """a download shorter than the declared size does not match"""
+    assert prefetch(dict(known, file_size="6"), False) is None
+
+
+def test_declared_size_smaller_than_download_returns_none(known):
+    """a download longer than the declared size is stopped and does not match"""
+    assert prefetch(dict(known, file_size="4"), False) is None
+
+
+def test_uppercase_hashes_match(known):
+    """upper-case hashes in the prefetch still match the download"""
+    upper = dict(known, file_sha1=SHA1.upper(), file_sha256=SHA256.upper())
+    assert prefetch(upper, False) is not None
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "prefetch a.exe sha1:{sha1} size:5 {url}",
+        "prefetch a.exe sha1:{sha1} size:5 {url} sha256:{sha256}",
+        "add prefetch item name=a.exe sha1={sha1} size=5 url={url}",
+        "add prefetch item name=a.exe sha256={sha256} size=5 url={url}",
+    ],
+)
+def test_string_inputs_match(known, template):
+    """statements and blocks are parsed and verified"""
+    text = template.format(sha1=SHA1, sha256=SHA256, url=known["download_url"])
+    assert prefetch(text, False)["file_sha256"] == SHA256
+
+
+def test_invalid_prefetch_raises(known):
+    """an invalid prefetch raises before downloading"""
+    with pytest.warns(UserWarning, match="bad prefetch"):
+        with pytest.raises(AttributeError):
+            prefetch(dict(known, file_sha1="z" * 40), False)
+
+
+# --- prefetch(): size cap uses the declared size ---
+
+
+def test_reads_at_most_declared_size_plus_one(fake_urlopen):
+    """a server sending 1 MB for a size:5 prefetch is read for 6 bytes at most"""
+    opener = fake_urlopen(b"x" * (1024 * 1024))
+    known = prefetch_dict_for(KNOWN_BYTES, "http://x.invalid/a.exe")
+    assert prefetch(known, False) is None
+    assert opener.responses[0].bytes_returned == len(KNOWN_BYTES) + 1
+
+
+def test_real_server_oversize_stopped(server, caplog):
+    """a real oversize response fails verification and logs why"""
+    url = server.serve("/big", b"x" * (1024 * 1024))
+    with caplog.at_level(logging.ERROR, logger="bigfix_prefetch"):
+        assert prefetch(prefetch_dict_for(KNOWN_BYTES, url), False) is None
+    assert "larger than the 5 bytes allowed" in caplog.text
+
+
+# --- prefetch(): TLS and timeout pass-through ---
+
+
+def test_tls_not_verified_by_default(fake_urlopen):
+    """prefetch() checks hashes, so TLS verification is off unless asked for"""
+    opener = fake_urlopen()
+    prefetch(prefetch_dict_for(KNOWN_BYTES, "https://x.invalid/a.exe"), False)
+    assert opener.context.verify_mode == ssl.CERT_NONE
+
+
+def test_tls_verified_when_asked(fake_urlopen):
+    """verify_tls=True is passed through"""
+    opener = fake_urlopen()
+    prefetch(prefetch_dict_for(KNOWN_BYTES, "https://x.invalid/a.exe"), False, True)
+    assert opener.context.verify_mode == ssl.CERT_REQUIRED
+    assert opener.context.check_hostname is True
+
+
+def test_timeout_passed_through(fake_urlopen):
+    """the default and an explicit timeout reach urlopen"""
+    opener = fake_urlopen()
+    prefetch(prefetch_dict_for(KNOWN_BYTES, "http://x.invalid/a.exe"), False)
+    assert opener.timeout == prefetch_from_url.DEFAULT_TIMEOUT
+    prefetch(prefetch_dict_for(KNOWN_BYTES, "http://x.invalid/a.exe"), False, timeout=3)
+    assert opener.timeout == 3
+
+
+# --- prefetch(): name and saving ---
+
+
+def test_given_name_kept(server):
+    """the prefetch's own name is kept, not the url's"""
+    url = server.serve("/other.exe", KNOWN_BYTES)
+    assert (
+        prefetch(prefetch_dict_for(KNOWN_BYTES, url, "myname.exe"), False)["file_name"]
+        == "myname.exe"
+    )
+
+
+def test_url_name_used_when_none_given(server):
+    """with no name, the url's basename without its query string is used"""
+    url = server.serve("/other.exe", KNOWN_BYTES)
+    unnamed = prefetch_dict_for(KNOWN_BYTES, url + "?q=1")
+    del unnamed["file_name"]
+    assert prefetch(unnamed, False)["file_name"] == "other.exe"
+
+
+def test_save_file_uses_given_name(server, tmp_path, monkeypatch):
+    """save_file=True saves under the prefetch's name in the current folder"""
+    monkeypatch.chdir(tmp_path)
+    url = server.serve("/other.exe", KNOWN_BYTES)
+    assert prefetch(prefetch_dict_for(KNOWN_BYTES, url, "myname.exe"), True)
+    assert (tmp_path / "myname.exe").read_bytes() == KNOWN_BYTES
+    assert not (tmp_path / "other.exe").exists()
+
+
+def test_save_file_uses_url_name_when_none_given(server, tmp_path, monkeypatch):
+    """save_file=True with no name saves under the url's name"""
+    monkeypatch.chdir(tmp_path)
+    url = server.serve("/other.exe", KNOWN_BYTES)
+    unnamed = prefetch_dict_for(KNOWN_BYTES, url)
+    del unnamed["file_name"]
+    assert prefetch(unnamed, True)
+    assert (tmp_path / "other.exe").read_bytes() == KNOWN_BYTES
+
+
+def test_save_file_uses_file_path(server, tmp_path):
+    """a file_path key decides where the file is saved"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    target = tmp_path / "sub.bin"
+    known = dict(prefetch_dict_for(KNOWN_BYTES, url), file_path=str(target))
+    assert prefetch(known, True)
+    assert target.read_bytes() == KNOWN_BYTES
+
+
+# --- prefetch(): output ---
+
+
+def test_no_stdout_and_no_unconfigured_log_output(known, capsys):
+    """nothing is printed, and logs stay silent unless the app configures logging"""
+    prefetch(dict(known), False)
+    prefetch(dict(known, file_sha1="0" * 40), False)
+    prefetch(dict(known, file_size="4"), False)
+    add_sha256_prefetch(dict(known))
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    for text in ("do not match", "larger than"):
+        assert text not in captured.err
+
+
+def test_mismatch_logged(known, caplog):
+    """a mismatch is logged at ERROR for apps that configure logging"""
+    with caplog.at_level(logging.ERROR, logger="bigfix_prefetch"):
+        prefetch(dict(known, file_sha1="0" * 40), False)
+    assert "prefetches do not match" in caplog.text
+
+
+def test_library_logger_has_null_handler():
+    """the package logger has a NullHandler"""
+    handlers = logging.getLogger("bigfix_prefetch").handlers
+    assert any(isinstance(h, logging.NullHandler) for h in handlers)
+
+
+# --- add_sha256_prefetch ---
+
+
+def test_add_sha256_to_statement(known):
+    """a statement keeps its spelling and gains the right sha256"""
+    text = "prefetch a.exe sha1:%s size:5 %s" % (SHA1, known["download_url"])
+    assert add_sha256_prefetch(text) == text + " sha256:" + SHA256
+
+
+def test_add_sha256_to_block(known):
+    """a block keeps its spelling and gains the right sha256"""
+    text = "add prefetch item name=a.exe sha1=%s size=5 url=%s" % (
+        SHA1,
+        known["download_url"],
+    )
+    assert add_sha256_prefetch(text) == text + " sha256=" + SHA256
+
+
+def test_add_sha256_to_dict(known):
+    """a dict input gives a statement, or a block when it says so"""
+    no_sha256 = dict(known)
+    del no_sha256["file_sha256"]
+    assert add_sha256_prefetch(dict(no_sha256)).endswith(" sha256:" + SHA256)
+    assert add_sha256_prefetch(dict(no_sha256, prefetch_type="block")).startswith(
+        "add prefetch item name=a.exe "
+    )
+
+
+def test_add_sha256_keeps_given_name(server):
+    """the name in the prefetch is kept, not the url's basename"""
+    url = server.serve("/other.exe", KNOWN_BYTES)
+    out = add_sha256_prefetch("prefetch myname.exe sha1:%s size:5 %s" % (SHA1, url))
+    assert out.startswith("prefetch myname.exe ")
+
+
+def test_add_sha256_url_containing_file_size(server):
+    """a url containing 'file_size' is still read as a string prefetch"""
+    url = server.serve("/file_size.exe", KNOWN_BYTES)
+    out = add_sha256_prefetch("prefetch a.exe sha1:%s size:5 %s" % (SHA1, url))
+    assert out.endswith(" sha256:" + SHA256)
+
+
+def test_add_sha256_mismatch_raises(known):
+    """a download that does not match raises ValueError"""
+    text = "prefetch a.exe sha1:%s size:5 %s" % ("0" * 40, known["download_url"])
+    with pytest.raises(ValueError, match="does not match"):
+        add_sha256_prefetch(text)
+
+
+def test_add_sha256_tls_default_off_and_opt_in(fake_urlopen):
+    """add_sha256_prefetch passes verify_tls through, off by default"""
+    opener = fake_urlopen()
+    text = "prefetch a.exe sha1:%s size:5 https://x.invalid/a.exe" % SHA1
+    add_sha256_prefetch(text)
+    assert opener.context.verify_mode == ssl.CERT_NONE
+    add_sha256_prefetch(text, verify_tls=True)
+    assert opener.context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_main_runs_example(fake_urlopen, capsys):
+    """the module example verifies its unzip prefetch (here against other bytes)"""
+    opener = fake_urlopen()
+    assert prefetch_module.main() is None
+    assert opener.calls[0]["url"].endswith("unzip-5.52.exe")
+    assert capsys.readouterr().out.strip() == "None"
