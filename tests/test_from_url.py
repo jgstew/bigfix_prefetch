@@ -9,6 +9,7 @@ import socket
 import ssl
 import sys
 import time
+import types
 import urllib.error
 
 import pytest
@@ -111,10 +112,18 @@ def test_ssl_context_adds_certifi_when_installed(monkeypatch, tmp_path):
             """bundle path"""
             return str(tmp_path / "cacert.pem")
 
+    original = ssl.SSLContext.load_verify_locations
+
+    def recording(self, cafile=None, capath=None, cadata=None):
+        # on Windows create_default_context() itself loads the system store
+        # with cadata=...; let that through and record only CA files
+        if cafile is None:
+            return original(self, cafile, capath, cadata)
+        loaded.append(cafile)
+        return None
+
     monkeypatch.setitem(sys.modules, "certifi", FakeCertifi)
-    monkeypatch.setattr(
-        ssl.SSLContext, "load_verify_locations", lambda self, path: loaded.append(path)
-    )
+    monkeypatch.setattr(ssl.SSLContext, "load_verify_locations", recording)
     ctx = prefetch_from_url.ssl_context()
     assert loaded == [str(tmp_path / "cacert.pem")]
     assert ctx.verify_mode == ssl.CERT_REQUIRED
@@ -130,11 +139,16 @@ def test_ssl_context_without_certifi(monkeypatch):
 
 def test_ssl_context_opt_out_does_not_load_certifi(monkeypatch):
     """verify_tls=False never touches certifi"""
-    monkeypatch.setattr(
-        ssl.SSLContext,
-        "load_verify_locations",
-        lambda *a: pytest.fail("certifi loaded with verification off"),
-    )
+    original = ssl.SSLContext.load_verify_locations
+
+    def no_ca_file(self, cafile=None, capath=None, cadata=None):
+        if cafile is not None:
+            pytest.fail("certifi loaded with verification off")
+        return original(self, cafile, capath, cadata)
+
+    fake_certifi = types.SimpleNamespace(where=lambda: "/fake/cacert.pem")
+    monkeypatch.setitem(sys.modules, "certifi", fake_certifi)
+    monkeypatch.setattr(ssl.SSLContext, "load_verify_locations", no_ca_file)
     assert prefetch_from_url.ssl_context(False).verify_mode == ssl.CERT_NONE
 
 
