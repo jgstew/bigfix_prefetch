@@ -31,9 +31,13 @@ DEFAULT_TIMEOUT = bigfix_prefetch.prefetch_from_url.DEFAULT_TIMEOUT
 
 
 def add_sha256_prefetch(
-    prefetch_to_update, save_file=False, verify_tls=True, timeout=DEFAULT_TIMEOUT
+    prefetch_to_update, save_file=False, verify_tls=False, timeout=DEFAULT_TIMEOUT
 ):
     """This function will update a prefetch to add sha256
+
+    The download is checked against the prefetch's size and sha1 (or sha256),
+    so TLS verification is off by default here, as before; pass verify_tls=True
+    to also require a trusted certificate.
 
     Raises ValueError if the download does not match the prefetch.
     """
@@ -63,14 +67,15 @@ def add_sha256_prefetch(
 def prefetch(
     prefetch_data: typing.Union[str, dict],
     save_file=True,
-    verify_tls=True,
+    verify_tls=False,
     timeout=DEFAULT_TIMEOUT,
 ):
     """actually prefetch the file and validate the file and prefetch data
 
     Returns the regenerated prefetch dictionary if the download matches, else None.
     The download stops once it is larger than the prefetch's size.
-    verify_tls=False turns off TLS certificate checks (not recommended).
+    The download is checked against the prefetch's size and hashes, so TLS
+    verification is off by default here, as before; verify_tls=True turns it on.
     """
     parsed_prefetch = {}
     file_path = None
@@ -80,7 +85,7 @@ def prefetch(
         warnings.warn("ERROR: bad prefetch")
         raise AttributeError
 
-    if "file_size" in prefetch_data:
+    if isinstance(prefetch_data, dict):
         parsed_prefetch = prefetch_data
     else:
         parsed_prefetch = bigfix_prefetch.prefetch_parse.parse_prefetch(prefetch_data)

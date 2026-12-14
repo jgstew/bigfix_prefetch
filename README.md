@@ -30,3 +30,12 @@ See also: src/bigfix_prefetch/prefetch_parse.py
 
 ## Related:
 - https://github.com/jgstew/generate_bes_from_template
+
+## Running the tests
+
+```bash
+pip install pytest pytest-cov
+python -m pytest --cov              # test ./src, offline, with coverage
+python -m pytest --test-pip --cov   # test the installed package instead
+python -m pytest --network          # also run the tests that use the internet
+```

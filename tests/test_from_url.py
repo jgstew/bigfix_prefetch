@@ -1,0 +1,324 @@
+"""tests for prefetch_from_url (issue #21): TLS, timeout, size cap, cleanup
+
+All offline: a local HTTP server on 127.0.0.1 or a stand-in for urlopen.
+"""
+
+import hashlib
+import logging
+import socket
+import ssl
+import sys
+import time
+import urllib.error
+
+import pytest
+from conftest import KNOWN_BYTES
+
+from bigfix_prefetch import prefetch_from_dictionary, prefetch_from_url
+from bigfix_prefetch.prefetch_from_url import (
+    DownloadTooLargeError,
+    filename_from_url,
+    url_to_prefetch,
+)
+
+# --- filename_from_url ---
+
+
+@pytest.mark.parametrize(
+    "url,name",
+    [
+        ("http://x.com/a.exe", "a.exe"),
+        ("http://x.com/dir/a.exe?x=1&y=2", "a.exe"),
+        ("http://x.com/a.exe?", "a.exe"),
+        ("http://x.com/dir/", ""),
+    ],
+)
+def test_filename_from_url(url, name):
+    """the name is the url's basename without any query string"""
+    assert filename_from_url(url) == name
+
+
+# --- download values (regression) ---
+
+
+def test_download_values(server):
+    """size and every hash are computed from the bytes served"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    result = url_to_prefetch(url + "?x=1", True)
+    assert result == {
+        "file_name": "a.exe",
+        "file_size": len(KNOWN_BYTES),
+        "file_sha1": hashlib.sha1(KNOWN_BYTES).hexdigest(),
+        "file_sha256": hashlib.sha256(KNOWN_BYTES).hexdigest(),
+        "file_md5": hashlib.md5(KNOWN_BYTES).hexdigest(),
+        "download_url": url + "?x=1",
+    }
+
+
+def test_download_returns_statement_by_default(server):
+    """without bool_return_dictionary the result is a prefetch statement"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    expected = prefetch_from_dictionary.prefetch_from_dictionary(
+        url_to_prefetch(url, True)
+    )
+    assert url_to_prefetch(url) == expected
+    assert expected.startswith("prefetch a.exe sha1:")
+
+
+def test_download_multi_chunk_hashes(server):
+    """a body larger than one read chunk is hashed in full"""
+    body = bytes(range(256)) * 4096  # 1 MiB, more than the 384000-byte chunk
+    url = server.serve("/big", body)
+    result = url_to_prefetch(url, True)
+    assert result["file_size"] == len(body)
+    assert result["file_sha256"] == hashlib.sha256(body).hexdigest()
+
+
+def test_download_http_error_raises(server):
+    """an HTTP error is raised, not turned into a prefetch"""
+    with pytest.raises(urllib.error.HTTPError):
+        url_to_prefetch(server.base_url + "/missing", True)
+
+
+# --- TLS ---
+
+
+def test_tls_verified_by_default(fake_urlopen):
+    """the default context checks the certificate and host name"""
+    opener = fake_urlopen()
+    url_to_prefetch("https://example.invalid/a.exe", True)
+    assert opener.context.verify_mode == ssl.CERT_REQUIRED
+    assert opener.context.check_hostname is True
+
+
+def test_tls_explicit_opt_out(fake_urlopen):
+    """verify_tls=False turns certificate checks off"""
+    opener = fake_urlopen()
+    url_to_prefetch("https://example.invalid/a.exe", True, verify_tls=False)
+    assert opener.context.verify_mode == ssl.CERT_NONE
+    assert opener.context.check_hostname is False
+
+
+def test_ssl_context_adds_certifi_when_installed(monkeypatch, tmp_path):
+    """certifi's bundle is loaded into the default context when importable"""
+    loaded = []
+
+    class FakeCertifi:  # pylint: disable=too-few-public-methods
+        """certifi stand-in"""
+
+        @staticmethod
+        def where():
+            """bundle path"""
+            return str(tmp_path / "cacert.pem")
+
+    monkeypatch.setitem(sys.modules, "certifi", FakeCertifi)
+    monkeypatch.setattr(
+        ssl.SSLContext, "load_verify_locations", lambda self, path: loaded.append(path)
+    )
+    ctx = prefetch_from_url.ssl_context()
+    assert loaded == [str(tmp_path / "cacert.pem")]
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_ssl_context_without_certifi(monkeypatch):
+    """without certifi the system defaults are used and still verify"""
+    monkeypatch.setitem(sys.modules, "certifi", None)  # import raises ImportError
+    ctx = prefetch_from_url.ssl_context()
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+
+
+def test_ssl_context_opt_out_does_not_load_certifi(monkeypatch):
+    """verify_tls=False never touches certifi"""
+    monkeypatch.setattr(
+        ssl.SSLContext,
+        "load_verify_locations",
+        lambda *a: pytest.fail("certifi loaded with verification off"),
+    )
+    assert prefetch_from_url.ssl_context(False).verify_mode == ssl.CERT_NONE
+
+
+# --- timeout ---
+
+
+def test_default_timeout_passed(fake_urlopen):
+    """the default timeout is always given to urlopen"""
+    opener = fake_urlopen()
+    url_to_prefetch("http://x.invalid/a", True)
+    assert opener.timeout == prefetch_from_url.DEFAULT_TIMEOUT == 60
+
+
+def test_explicit_timeout_passed(fake_urlopen):
+    """a timeout argument is given to urlopen"""
+    opener = fake_urlopen()
+    url_to_prefetch("http://x.invalid/a", True, timeout=7)
+    assert opener.timeout == 7
+
+
+def test_stalled_server_times_out(stall_url):
+    """a server that never answers fails within the timeout instead of hanging"""
+    start = time.time()
+    with pytest.raises((socket.timeout, urllib.error.URLError, OSError)):
+        url_to_prefetch(stall_url, True, timeout=1)
+    assert time.time() - start < 10
+
+
+# --- size cap ---
+
+
+def test_exactly_max_size_is_allowed(fake_urlopen):
+    """a download of exactly max_size bytes succeeds"""
+    fake_urlopen(b"x" * 100)
+    assert url_to_prefetch("http://x.invalid/a", True, max_size=100)["file_size"] == 100
+
+
+def test_one_byte_over_max_size_fails(fake_urlopen):
+    """max_size + 1 bytes fails"""
+    fake_urlopen(b"x" * 101)
+    with pytest.raises(DownloadTooLargeError):
+        url_to_prefetch("http://x.invalid/a", True, max_size=100)
+
+
+def test_reads_at_most_max_size_plus_one(fake_urlopen):
+    """a large body is never read past max_size + 1 bytes"""
+    opener = fake_urlopen(b"x" * (1024 * 1024))
+    with pytest.raises(DownloadTooLargeError, match="larger than the 100 bytes"):
+        url_to_prefetch("http://x.invalid/a", True, max_size=100)
+    assert opener.responses[0].bytes_returned == 101
+    assert max(opener.responses[0].read_sizes) <= 101
+
+
+def test_content_length_too_large_fails_before_reading(fake_urlopen):
+    """a Content-Length over the cap fails without reading the body"""
+    opener = fake_urlopen(b"x" * 1000, headers={"Content-Length": "1000"})
+    with pytest.raises(DownloadTooLargeError, match="Content-Length 1000"):
+        url_to_prefetch("http://x.invalid/a", True, max_size=10)
+    assert opener.responses[0].bytes_returned == 0
+
+
+@pytest.mark.parametrize("header", [{}, {"Content-Length": "abc"}])
+def test_missing_or_bad_content_length_still_capped(fake_urlopen, header):
+    """without a usable Content-Length the cap is enforced while reading"""
+    opener = fake_urlopen(b"x" * 1000, headers=header)
+    with pytest.raises(DownloadTooLargeError):
+        url_to_prefetch("http://x.invalid/a", True, max_size=10)
+    assert opener.responses[0].bytes_returned == 11
+
+
+def test_real_server_without_content_length_is_capped(server):
+    """a real response with no Content-Length is stopped while streaming"""
+    url = server.serve("/big", b"x" * (1024 * 1024), send_length=False)
+    with pytest.raises(DownloadTooLargeError, match="download is larger"):
+        url_to_prefetch(url, True, max_size=1000)
+
+
+def test_default_cap_used_when_no_max_size(fake_urlopen, monkeypatch):
+    """with no max_size, DEFAULT_MAX_SIZE applies"""
+    assert prefetch_from_url.DEFAULT_MAX_SIZE == 10 * 1024**3
+    monkeypatch.setattr(prefetch_from_url, "DEFAULT_MAX_SIZE", 50)
+    fake_urlopen(b"x" * 51)
+    with pytest.raises(DownloadTooLargeError, match="50 bytes"):
+        url_to_prefetch("http://x.invalid/a", True)
+
+
+def test_download_too_large_is_a_value_error():
+    """DownloadTooLargeError can be caught as ValueError"""
+    assert issubclass(DownloadTooLargeError, ValueError)
+
+
+def test_response_closed(fake_urlopen):
+    """the response is closed on success and on failure"""
+    opener = fake_urlopen(b"x" * 10)
+    url_to_prefetch("http://x.invalid/a", True)
+    with pytest.raises(DownloadTooLargeError):
+        url_to_prefetch("http://x.invalid/a", True, max_size=5)
+    assert [r.closed for r in opener.responses] == [True, True]
+
+
+# --- saving the file ---
+
+
+def test_saves_file(server, tmp_path):
+    """file_save_path receives the downloaded bytes"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    path = tmp_path / "saved.exe"
+    url_to_prefetch(url, True, str(path))
+    assert path.read_bytes() == KNOWN_BYTES
+
+
+def test_existing_file_not_overwritten(server, tmp_path, caplog):
+    """an existing file is left alone and a warning is logged"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    path = tmp_path / "saved.exe"
+    path.write_bytes(b"original")
+    with caplog.at_level(logging.WARNING, logger="bigfix_prefetch"):
+        result = url_to_prefetch(url, True, str(path))
+    assert path.read_bytes() == b"original"
+    assert result["file_size"] == len(KNOWN_BYTES)
+    assert "file already exists" in caplog.text
+
+
+def test_partial_file_removed_when_too_large(fake_urlopen, tmp_path):
+    """a download stopped by the cap leaves no partial file"""
+    fake_urlopen(b"x" * 1000)
+    path = tmp_path / "saved.bin"
+    with pytest.raises(DownloadTooLargeError):
+        url_to_prefetch("http://x.invalid/a", True, str(path), max_size=10)
+    assert not path.exists()
+
+
+def test_partial_file_removed_when_connection_fails(fake_urlopen, tmp_path):
+    """a failed connection leaves no empty file"""
+    fake_urlopen(error=urllib.error.URLError("refused"))
+    path = tmp_path / "saved.bin"
+    with pytest.raises(urllib.error.URLError):
+        url_to_prefetch("http://x.invalid/a", True, str(path))
+    assert not path.exists()
+
+
+def test_cleanup_failure_does_not_hide_error(fake_urlopen, tmp_path, monkeypatch):
+    """if removing the partial file fails, the original error is still raised"""
+    fake_urlopen(b"x" * 1000)
+
+    def broken_remove(_path):
+        raise PermissionError("cannot remove")
+
+    monkeypatch.setattr(prefetch_from_url.os, "remove", broken_remove)
+    with pytest.raises(DownloadTooLargeError):
+        url_to_prefetch(
+            "http://x.invalid/a", True, str(tmp_path / "saved.bin"), max_size=10
+        )
+
+
+# --- output and CLI ---
+
+
+def test_no_stdout(fake_urlopen, capsys):
+    """downloading prints nothing"""
+    fake_urlopen()
+    url_to_prefetch("http://x.invalid/a", True)
+    assert capsys.readouterr().out == ""
+
+
+def test_main_with_url_argument(fake_urlopen, monkeypatch, capsys):
+    """run with one argument, it prints that url's prefetch"""
+    fake_urlopen()
+    monkeypatch.setattr(sys, "argv", ["prefetch_from_url", "http://x.invalid/a.exe"])
+    prefetch_from_url.main()
+    out = capsys.readouterr().out.strip()
+    assert out.startswith(
+        "prefetch a.exe sha1:" + hashlib.sha1(KNOWN_BYTES).hexdigest()
+    )
+
+
+def test_main_example(fake_urlopen, monkeypatch, capsys):
+    """run with no argument, it prints the example as dict, statement and block"""
+    opener = fake_urlopen()
+    monkeypatch.setattr(sys, "argv", ["prefetch_from_url"])
+    prefetch_from_url.main()
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 3
+    assert lines[0].startswith("{") and "'file_name': 'unzip-5.52.exe'" in lines[0]
+    assert lines[1].startswith("prefetch unzip-5.52.exe ")
+    assert lines[2].startswith("add prefetch item name=unzip-5.52.exe ")
+    assert all(call["url"].endswith("unzip-5.52.exe") for call in opener.calls)

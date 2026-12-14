@@ -54,7 +54,7 @@ def validate_prefetch(
         return False
 
     # if prefetch_one is not a dictionary, then parse it into one
-    if "file_size" in prefetch_test:
+    if isinstance(prefetch_test, dict):
         parsed_bigfix_prefetch = prefetch_test
         if "raw_prefetch" not in parsed_bigfix_prefetch:
             # adding a raw_prefetch value for later warnings
@@ -90,14 +90,20 @@ def validate_prefetch(
     # file_size must be present
     if "file_size" not in parsed_bigfix_prefetch:
         warnings.warn(
-            "ERROR: prefetch size is missing\n" + parsed_bigfix_prefetch["raw_prefetch"]
+            "ERROR: prefetch size is missing\n"
+            + str(parsed_bigfix_prefetch["raw_prefetch"])
         )
         return False
 
-    # file size must be >= 0
-    if int(parsed_bigfix_prefetch["file_size"]) <= 0:
+    # file size must be an integer > 0
+    try:
+        file_size = int(parsed_bigfix_prefetch["file_size"])
+    except (TypeError, ValueError):
+        file_size = 0
+    if file_size <= 0:
         warnings.warn(
-            "ERROR: prefetch size is invalid\n" + parsed_bigfix_prefetch["raw_prefetch"]
+            "ERROR: prefetch size is invalid\n"
+            + str(parsed_bigfix_prefetch["raw_prefetch"])
         )
         return False
 
@@ -126,7 +132,7 @@ sha256 is recommended, but missing. Please add it for future requirements."
             warnings.warn(
                 "ERROR: \
 sha256 is missing but required\n"
-                + parsed_bigfix_prefetch["raw_prefetch"]
+                + str(parsed_bigfix_prefetch["raw_prefetch"])
             )
             return False
 

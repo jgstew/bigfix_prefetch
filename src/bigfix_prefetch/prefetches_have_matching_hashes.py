@@ -38,13 +38,13 @@ def prefetches_have_matching_hashes(
         return False
 
     # if prefetch_one is not a dictionary, then parse it into one
-    if "file_size" in prefetch_one:
+    if isinstance(prefetch_one, dict):
         parsed_prefetch_one = prefetch_one
     else:
         parsed_prefetch_one = parse_prefetch(prefetch_one)
 
     # if prefetch_two is not a dictionary, then parse it into one
-    if "file_size" in prefetch_two:
+    if isinstance(prefetch_two, dict):
         parsed_prefetch_two = prefetch_two
     else:
         parsed_prefetch_two = parse_prefetch(prefetch_two)

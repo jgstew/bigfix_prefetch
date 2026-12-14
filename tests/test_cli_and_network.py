@@ -1,0 +1,81 @@
+"""tests for `python -m bigfix_prefetch`, plus opt-in internet tests (--network)"""
+
+import hashlib
+import runpy
+import sys
+
+import pytest
+from conftest import KNOWN_BYTES
+
+import bigfix_prefetch
+from bigfix_prefetch import prefetch
+
+
+def _run_module(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["bigfix_prefetch"] + argv)
+    return runpy.run_module("bigfix_prefetch", run_name="__main__", alter_sys=False)
+
+
+def test_version_is_semver():
+    """the package has a three-part version"""
+    assert len(bigfix_prefetch.__version__.split(".")) == 3
+
+
+def test_cli_file(tmp_path, monkeypatch, capsys):
+    """given a file, the CLI prints its prefetch with the override url"""
+    path = tmp_path / "a.bin"
+    path.write_bytes(KNOWN_BYTES)
+    _run_module(monkeypatch, [str(path), "--override-url", "https://x.com/a.bin"])
+    out = capsys.readouterr().out.strip()
+    assert out == "prefetch a.bin sha1:%s size:5 https://x.com/a.bin sha256:%s" % (
+        hashlib.sha1(KNOWN_BYTES).hexdigest(),
+        hashlib.sha256(KNOWN_BYTES).hexdigest(),
+    )
+
+
+def test_cli_url(server, monkeypatch, capsys):
+    """given a url, the CLI downloads it and prints its prefetch"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    _run_module(monkeypatch, [url])
+    out = capsys.readouterr().out.strip()
+    assert out.startswith(
+        "prefetch a.exe sha1:" + hashlib.sha1(KNOWN_BYTES).hexdigest()
+    )
+    assert server.requests == ["/a.exe"]
+
+
+def test_cli_rejects_missing_path(tmp_path, monkeypatch, capsys):
+    """a path that is neither a readable file nor a url is an argument error"""
+    with pytest.raises(SystemExit) as exit_info:
+        _run_module(monkeypatch, [str(tmp_path / "nope")])
+    assert exit_info.value.code == 2
+    assert "invalid validate_filepath_or_url value" in capsys.readouterr().err
+
+
+# --- opt-in: real internet downloads (python -m pytest --network) ---
+
+UNZIP = {
+    "file_name": "unzip.exe",
+    "file_size": "167936",
+    "file_sha1": "e1652b058195db3f5f754b7ab430652ae04a50b8",
+    "file_sha256": "8d9b5190aace52a1db1ac73a65ee9999c329157c8e88f61a772433323d6b7a4a",
+    "download_url": "http://software.bigfix.com/download/redist/unzip-5.52.exe",
+}
+
+
+@pytest.mark.network
+def test_network_prefetch_unzip():
+    """the real unzip download matches its known prefetch"""
+    assert prefetch.prefetch(dict(UNZIP), False)["file_sha256"] == UNZIP["file_sha256"]
+
+
+@pytest.mark.network
+def test_network_add_sha256_unzip():
+    """sha256 is added to the real unzip statement"""
+    statement = "prefetch unzip.exe sha1:%s size:167936 %s" % (
+        UNZIP["file_sha1"],
+        UNZIP["download_url"],
+    )
+    assert prefetch.add_sha256_prefetch(statement) == (
+        statement + " sha256:" + UNZIP["file_sha256"]
+    )
