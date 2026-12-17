@@ -2,7 +2,9 @@
 
 import hashlib
 import runpy
+import ssl
 import sys
+import urllib.error
 
 import pytest
 from conftest import KNOWN_BYTES
@@ -42,6 +44,41 @@ def test_cli_url(server, monkeypatch, capsys):
         "prefetch a.exe sha1:" + hashlib.sha1(KNOWN_BYTES).hexdigest()
     )
     assert server.requests == ["/a.exe"]
+
+
+def test_cli_verifies_tls_by_default(fake_urlopen, monkeypatch):
+    """the CLI checks certificates unless told otherwise"""
+    opener = fake_urlopen()
+    _run_module(monkeypatch, ["https://example.invalid/a.exe"])
+    assert opener.context.verify_mode == ssl.CERT_REQUIRED
+    assert opener.context.check_hostname is True
+
+
+def test_cli_insecure_turns_tls_checks_off(fake_urlopen, monkeypatch, capsys):
+    """--insecure downloads without checking the certificate"""
+    opener = fake_urlopen()
+    _run_module(monkeypatch, ["--insecure", "https://example.invalid/a.exe"])
+    assert opener.context.verify_mode == ssl.CERT_NONE
+    assert opener.context.check_hostname is False
+    assert capsys.readouterr().out.startswith("prefetch a.exe sha1:")
+
+
+def test_cli_insecure_with_real_untrusted_https(https_server, monkeypatch, capsys):
+    """a self-signed https server fails by default and works with --insecure"""
+    url = https_server.serve("/a.exe", KNOWN_BYTES)
+    with pytest.raises(urllib.error.URLError):
+        _run_module(monkeypatch, [url])
+    _run_module(monkeypatch, ["--insecure", url])
+    assert capsys.readouterr().out.startswith(
+        "prefetch a.exe sha1:" + hashlib.sha1(KNOWN_BYTES).hexdigest()
+    )
+
+
+def test_cli_help_mentions_insecure(monkeypatch, capsys):
+    """--insecure is documented in --help"""
+    with pytest.raises(SystemExit):
+        _run_module(monkeypatch, ["--help"])
+    assert "--insecure" in capsys.readouterr().out
 
 
 def test_cli_rejects_missing_path(tmp_path, monkeypatch, capsys):

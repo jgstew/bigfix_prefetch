@@ -11,6 +11,7 @@ import sys
 import time
 import types
 import urllib.error
+import urllib.request
 
 import pytest
 from conftest import KNOWN_BYTES
@@ -18,6 +19,7 @@ from conftest import KNOWN_BYTES
 from bigfix_prefetch import prefetch_from_dictionary, prefetch_from_url
 from bigfix_prefetch.prefetch_from_url import (
     DownloadTooLargeError,
+    InsecureRedirectError,
     filename_from_url,
     url_to_prefetch,
 )
@@ -98,6 +100,159 @@ def test_tls_explicit_opt_out(fake_urlopen):
     url_to_prefetch("https://example.invalid/a.exe", True, verify_tls=False)
     assert opener.context.verify_mode == ssl.CERT_NONE
     assert opener.context.check_hostname is False
+
+
+# --- redirects: no https -> http downgrade while TLS is verified ---
+
+
+class _Closable:  # pylint: disable=too-few-public-methods
+    """stands in for the redirect response body"""
+
+    closed = False
+
+    def close(self):
+        """close"""
+        self.closed = True
+
+
+def _redirect(old_url, new_url):
+    handler = prefetch_from_url.NoDowngradeRedirectHandler()
+    body = _Closable()
+    request = urllib.request.Request(old_url)
+    return handler.redirect_request(request, body, 302, "Found", {}, new_url), body
+
+
+@pytest.mark.parametrize(
+    "new_url", ["http://example.invalid/b.exe", "ftp://example.invalid/b.exe"]
+)
+def test_redirect_handler_refuses_downgrade(new_url):
+    """an https request redirected to a url that is not https is refused"""
+    with pytest.raises(InsecureRedirectError) as err:
+        _redirect("https://example.invalid/a.exe", new_url)
+    assert new_url in str(err.value)
+
+
+def test_redirect_handler_scheme_case_ignored():
+    """HTTPS:// is still https, so a redirect from it to http is refused"""
+    with pytest.raises(InsecureRedirectError):
+        _redirect("HTTPS://example.invalid/a.exe", "HTTP://example.invalid/b.exe")
+
+
+def test_redirect_handler_closes_refused_response():
+    """the redirect response is closed when the redirect is refused"""
+    handler = prefetch_from_url.NoDowngradeRedirectHandler()
+    body = _Closable()
+    request = urllib.request.Request("https://example.invalid/a.exe")
+    with pytest.raises(InsecureRedirectError):
+        handler.redirect_request(
+            request, body, 302, "Found", {}, "http://example.invalid/b.exe"
+        )
+    assert body.closed
+
+
+def test_redirect_handler_refuses_downgrade_without_body():
+    """a refused redirect with no response body still raises cleanly"""
+    handler = prefetch_from_url.NoDowngradeRedirectHandler()
+    request = urllib.request.Request("https://example.invalid/a.exe")
+    with pytest.raises(InsecureRedirectError):
+        handler.redirect_request(
+            request, None, 302, "Found", {}, "http://example.invalid/b.exe"
+        )
+
+
+@pytest.mark.parametrize(
+    "old_url,new_url",
+    [
+        ("https://example.invalid/a.exe", "https://other.invalid/b.exe"),
+        ("HTTPS://example.invalid/a.exe", "https://other.invalid/b.exe"),
+        ("http://example.invalid/a.exe", "http://other.invalid/b.exe"),
+        ("http://example.invalid/a.exe", "https://other.invalid/b.exe"),
+    ],
+)
+def test_redirect_handler_allows_other_redirects(old_url, new_url):
+    """https -> https and anything starting from http are followed"""
+    new_request, body = _redirect(old_url, new_url)
+    assert new_request.get_full_url() == new_url
+    assert not body.closed
+
+
+def _trusting(test_cert, monkeypatch):
+    """make the verifying context trust test_cert (still CERT_REQUIRED)"""
+    real_ssl_context = prefetch_from_url.ssl_context
+
+    def ssl_context(verify_tls=True):
+        ctx = real_ssl_context(verify_tls)
+        if verify_tls:
+            ctx.load_verify_locations(test_cert[0])
+        return ctx
+
+    monkeypatch.setattr(prefetch_from_url, "ssl_context", ssl_context)
+
+
+def test_https_download_verified(https_server, test_cert, monkeypatch):
+    """a real https download works with verification against a trusted cert"""
+    _trusting(test_cert, monkeypatch)
+    url = https_server.serve("/a.exe", KNOWN_BYTES)
+    result = url_to_prefetch(url, True)
+    assert result["file_sha256"] == hashlib.sha256(KNOWN_BYTES).hexdigest()
+
+
+def test_https_untrusted_cert_rejected(https_server):
+    """without trusting the test cert, verification rejects the server"""
+    url = https_server.serve("/a.exe", KNOWN_BYTES)
+    with pytest.raises(urllib.error.URLError) as err:
+        url_to_prefetch(url, True)
+    assert isinstance(err.value.reason, ssl.SSLError)
+
+
+def test_https_to_http_redirect_refused(https_server, server, test_cert, monkeypatch):
+    """a real https -> http redirect is refused and http is never requested"""
+    _trusting(test_cert, monkeypatch)
+    target = server.serve("/b.exe", KNOWN_BYTES)
+    url = https_server.redirect("/a.exe", target)
+    with pytest.raises(InsecureRedirectError):
+        url_to_prefetch(url, True)
+    assert https_server.requests == ["/a.exe"]
+    assert server.requests == []
+
+
+def test_https_to_http_redirect_partial_file_removed(
+    https_server, server, test_cert, monkeypatch, tmp_path
+):
+    """a refused redirect leaves no saved file behind"""
+    _trusting(test_cert, monkeypatch)
+    url = https_server.redirect("/a.exe", server.serve("/b.exe", KNOWN_BYTES))
+    path = tmp_path / "a.exe"
+    with pytest.raises(InsecureRedirectError):
+        url_to_prefetch(url, True, str(path))
+    assert not path.exists()
+
+
+def test_https_to_https_redirect_followed(https_server, test_cert, monkeypatch):
+    """a real https -> https redirect is followed and verified"""
+    _trusting(test_cert, monkeypatch)
+    target = https_server.serve("/b.exe", KNOWN_BYTES)
+    url = https_server.redirect("/a.exe", target)
+    result = url_to_prefetch(url, True)
+    assert result["file_size"] == len(KNOWN_BYTES)
+    assert result["download_url"] == url
+    assert https_server.requests == ["/a.exe", "/b.exe"]
+
+
+def test_https_to_http_redirect_followed_when_opted_out(https_server, server):
+    """with verify_tls=False https gives no protection, so the redirect is followed"""
+    target = server.serve("/b.exe", KNOWN_BYTES)
+    url = https_server.redirect("/a.exe", target)
+    result = url_to_prefetch(url, True, verify_tls=False)
+    assert result["file_sha1"] == hashlib.sha1(KNOWN_BYTES).hexdigest()
+    assert server.requests == ["/b.exe"]
+
+
+def test_http_to_http_redirect_followed(server):
+    """plain http redirects still work"""
+    url = server.redirect("/a.exe", server.serve("/b.exe", KNOWN_BYTES))
+    assert url_to_prefetch(url, True)["file_size"] == len(KNOWN_BYTES)
+    assert server.requests == ["/a.exe", "/b.exe"]
 
 
 def test_ssl_context_adds_certifi_when_installed(monkeypatch, tmp_path):

@@ -5,10 +5,13 @@ All offline: a local HTTP server on 127.0.0.1 or a stand-in for urlopen.
 
 import hashlib
 import logging
+import os
 import ssl
+import subprocess
+import sys
 
 import pytest
-from conftest import KNOWN_BYTES, prefetch_dict_for
+from conftest import KNOWN_BYTES, SRC_DIR, prefetch_dict_for
 
 from bigfix_prefetch import prefetch as prefetch_module
 from bigfix_prefetch import prefetch_from_url
@@ -179,16 +182,45 @@ def test_save_file_uses_file_path(server, tmp_path):
 # --- prefetch(): output ---
 
 
-def test_no_stdout_and_no_unconfigured_log_output(known, capsys):
-    """nothing is printed, and logs stay silent unless the app configures logging"""
+def test_no_stdout(known, capsys):
+    """nothing is printed to stdout on a match, a mismatch, or a size problem"""
     prefetch(dict(known), False)
     prefetch(dict(known, file_sha1="0" * 40), False)
     prefetch(dict(known, file_size="4"), False)
     add_sha256_prefetch(dict(known))
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    for text in ("do not match", "larger than"):
-        assert text not in captured.err
+    assert capsys.readouterr().out == ""
+
+
+def test_no_log_output_when_app_does_not_configure_logging(known, test_pip):
+    """in a plain python process, library errors stay silent
+
+    Runs in a subprocess because pytest's log capture attaches handlers that
+    would hide python's last-resort stderr output, so an in-process check
+    could not fail. Without the package's NullHandler this prints the errors.
+    """
+    script = (
+        "from bigfix_prefetch.prefetch import prefetch\n"
+        "known = %r\n"
+        "assert prefetch(dict(known, file_sha1='0' * 40), False) is None\n"
+        "assert prefetch(dict(known, file_size='4'), False) is None\n"
+        "print('ran')\n"
+    ) % (known,)
+    env = dict(os.environ)
+    if not test_pip:
+        env["PYTHONPATH"] = SRC_DIR + os.pathsep + env.get("PYTHONPATH", "")
+    result = subprocess.run(
+        # the hash comparisons also emit UserWarnings by design; this test is
+        # only about logging, so those are ignored
+        [sys.executable, "-W", "ignore::UserWarning", "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ran"
+    assert result.stderr == ""
 
 
 def test_mismatch_logged(known, caplog):

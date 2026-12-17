@@ -8,7 +8,10 @@ Also run the tests that use the internet: python -m pytest --network
 import hashlib
 import io
 import os
+import shutil
 import socket
+import ssl
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -85,6 +88,7 @@ class _Server(HTTPServer):
     """HTTPServer that holds the routes it serves and the paths requested"""
 
     routes = {}  # type: dict
+    redirects = {}  # type: dict
     requests = []  # type: list
 
 
@@ -95,6 +99,12 @@ class _Handler(BaseHTTPRequestHandler):
         """GET handler"""
         self.server.requests.append(self.path)
         path = self.path.split("?")[0]
+        if path in self.server.redirects:
+            self.send_response(302)
+            self.send_header("Location", self.server.redirects[path])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path not in self.server.routes:
             self.send_error(404)
             return
@@ -113,21 +123,35 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class LocalServer:
-    """a local HTTP server; add files with serve()"""
+    """a local HTTP server, or HTTPS when given a certificate; add files with serve()"""
 
-    def __init__(self) -> None:
+    def __init__(self, certfile=None, keyfile=None) -> None:
         self.httpd = _Server(("127.0.0.1", 0), _Handler)
         self.httpd.routes = {}
+        self.httpd.redirects = {}
         self.httpd.requests = []
+        scheme = "http"
+        if certfile:
+            server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_ctx.load_cert_chain(certfile, keyfile)
+            self.httpd.socket = server_ctx.wrap_socket(
+                self.httpd.socket, server_side=True
+            )
+            scheme = "https"
         self.thread = threading.Thread(
             target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
         )
         self.thread.start()
-        self.base_url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+        self.base_url = "%s://127.0.0.1:%d" % (scheme, self.httpd.server_address[1])
 
     def serve(self, path, body, send_length=True):
         """serve body at path; returns its full URL"""
         self.httpd.routes[path] = (body, send_length)
+        return self.base_url + path
+
+    def redirect(self, path, location):
+        """answer path with a 302 to location; returns the full URL of path"""
+        self.httpd.redirects[path] = location
         return self.base_url + path
 
     @property
@@ -145,6 +169,39 @@ class LocalServer:
 def server():
     """a fresh local HTTP server for each test"""
     local_server = LocalServer()
+    yield local_server
+    local_server.close()
+
+
+@pytest.fixture(name="test_cert", scope="session")
+def fixture_test_cert(tmp_path_factory):
+    """(certfile, keyfile) of a throwaway self-signed certificate for 127.0.0.1
+
+    Made with the openssl command at test time; tests that need it are skipped
+    when openssl is not available. The key exists only in a temp folder.
+    """
+    openssl = shutil.which("openssl")
+    if not openssl:
+        pytest.skip("needs the openssl command to make a test certificate")
+    folder = tmp_path_factory.mktemp("cert")
+    certfile = str(folder / "cert.pem")
+    keyfile = str(folder / "key.pem")
+    command = [
+        openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", keyfile, "-out", certfile, "-days", "1",
+        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    ]  # fmt: skip
+    try:
+        subprocess.run(command, check=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as err:
+        pytest.skip("could not make a test certificate: %s" % err)
+    return certfile, keyfile
+
+
+@pytest.fixture
+def https_server(test_cert):
+    """a fresh local HTTPS server for each test, using test_cert"""
+    local_server = LocalServer(*test_cert)
     yield local_server
     local_server.close()
 
@@ -219,14 +276,14 @@ class FakeOpener:
 
 @pytest.fixture
 def fake_urlopen(monkeypatch):
-    """replace urlopen in prefetch_from_url; call it with a body to set one"""
+    """replace open_url in prefetch_from_url; call it with a body to set one"""
     from bigfix_prefetch import (  # pylint: disable=import-outside-toplevel
         prefetch_from_url,
     )
 
     def install(body=KNOWN_BYTES, headers=None, error=None):
         opener = FakeOpener(body, headers, error)
-        monkeypatch.setattr(prefetch_from_url, "urlopen", opener)
+        monkeypatch.setattr(prefetch_from_url, "open_url", opener)
         return opener
 
     return install
