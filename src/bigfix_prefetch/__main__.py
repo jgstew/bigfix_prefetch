@@ -51,6 +51,12 @@ def build_argument_parser():
         default="http://localhost/unknown",
         help="URL to use in prefetch statement if providing file path",
     )
+    parser.add_argument(
+        "--insecure",
+        default=False,
+        action="store_true",
+        help="download a URL without checking its TLS certificate",
+    )
 
     return parser
 
@@ -70,7 +76,9 @@ def main(argv=None):
         print(prefetch_result)
         return prefetch_result
     except FileNotFoundError:
-        prefetch_result = prefetch_from_url.url_to_prefetch(args.filepath_or_url)
+        prefetch_result = prefetch_from_url.url_to_prefetch(
+            args.filepath_or_url, verify_tls=not args.insecure
+        )
         print(prefetch_result)
         return prefetch_result
 

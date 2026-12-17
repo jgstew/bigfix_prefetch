@@ -14,10 +14,16 @@ import ssl
 import sys
 from hashlib import md5, sha1, sha256
 
-try:
-    from urllib.request import urlopen  # Python 3
-except ImportError:
-    from urllib2 import urlopen  # type: ignore[no-redef] # Python 2
+try:  # Python 3
+    from urllib.parse import urlparse
+    from urllib.request import HTTPRedirectHandler, HTTPSHandler, build_opener
+except ImportError:  # Python 2
+    from urllib2 import (  # type: ignore[no-redef]
+        HTTPRedirectHandler,
+        HTTPSHandler,
+        build_opener,
+    )
+    from urlparse import urlparse  # type: ignore[no-redef]
 
 import site
 
@@ -37,6 +43,46 @@ DEFAULT_MAX_SIZE = 10 * 1024 * 1024 * 1024
 
 class DownloadTooLargeError(ValueError):
     """raised when a download is larger than the size allowed"""
+
+
+class InsecureRedirectError(ValueError):
+    """raised when an https download redirects to a url that is not https"""
+
+
+class NoDowngradeRedirectHandler(HTTPRedirectHandler):
+    """follow redirects, but never from https to a url that is not https
+
+    urllib follows https -> http redirects, which would skip the TLS check for
+    the hop that serves the file. Used only while TLS is verified.
+    """
+
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """refuse a downgrade, else redirect as urllib normally does"""
+        old_scheme = urlparse(req.get_full_url()).scheme
+        new_scheme = urlparse(newurl).scheme
+        if old_scheme == "https" and new_scheme != "https":
+            if fp is not None:
+                fp.close()
+            raise InsecureRedirectError(
+                "refusing redirect from https to %s: %s -> %s"
+                % (new_scheme or "a relative url", req.get_full_url(), newurl)
+            )
+        return HTTPRedirectHandler.redirect_request(
+            self, req, fp, code, msg, headers, newurl
+        )
+
+
+def open_url(url, context, timeout):
+    """open url with the given SSL context and timeout
+
+    When the context verifies certificates, redirects from https to http are
+    refused (InsecureRedirectError).
+    """
+    handlers = [HTTPSHandler(context=context)]
+    if context.verify_mode != ssl.CERT_NONE:
+        handlers.append(NoDowngradeRedirectHandler())
+    return build_opener(*handlers).open(url, timeout=timeout)
 
 
 def main():
@@ -128,7 +174,8 @@ def url_to_prefetch(
 ):
     """stream down file from url and calculate size & hashes, output BigFix prefetch
 
-    verify_tls: check the server's TLS certificate and host name (default True).
+    verify_tls: check the server's TLS certificate and host name (default True),
+        and refuse redirects from https to http (InsecureRedirectError).
     timeout: seconds to wait to connect and for each read (default 60).
     max_size: stop and raise DownloadTooLargeError once more than this many
         bytes arrive (default DEFAULT_MAX_SIZE). At most max_size + 1 are read.
@@ -155,7 +202,7 @@ def url_to_prefetch(
     response = None
     try:
         # start download process:
-        response = urlopen(url, context=ssl_context(verify_tls), timeout=timeout)
+        response = open_url(url, context=ssl_context(verify_tls), timeout=timeout)
 
         content_length = _content_length(response)
         if content_length is not None and content_length > max_size:
