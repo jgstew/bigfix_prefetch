@@ -97,6 +97,16 @@ def test_invalid_prefetch_does_not_match():
         )
 
 
+@pytest.mark.parametrize("bad_size", ["abc", "1.5", "", None, "0", "-1"])
+def test_unconvertible_size_is_rejected_by_validation(bad_size):
+    """a size int() cannot convert (or not > 0) is caught by validation first,
+    so the size comparison never sees it and nothing raises"""
+    with pytest.warns(UserWarning, match="one or more prefetches are invalid"):
+        assert (
+            prefetches_have_matching_hashes(BOTH, _other(file_size=bad_size)) is False
+        )
+
+
 def test_main_prints_true(capsys):
     """the module example compares a prefetch with itself"""
     matching.main()
