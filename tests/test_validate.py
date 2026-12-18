@@ -3,6 +3,7 @@
 # pylint: disable=line-too-long
 
 import os
+import warnings
 
 import pytest
 
@@ -235,3 +236,105 @@ def test_module_path(test_pip):
     src_dir = os.sep + "src" + os.sep
     in_src = src_dir in prefetch_validate.__file__
     assert in_src is not test_pip
+
+
+# --- regression: validate_prefetch's result and warnings, pinned (issue #24) ---
+
+SHA1_INFO = "Info: sha1 is missing, which is unusual"
+SHA256_INFO = (
+    "INFO: sha256 is recommended, but missing. Please add it for future requirements."
+)
+
+
+def _hash_error(name, length, value):
+    return "ERROR: %s must be exactly %d hexadecimal characters: %r" % (
+        name,
+        length,
+        value,
+    )
+
+
+def _unparsable(line):
+    return (
+        "ERROR: prefetch is invalid, could not be parsed\n"
+        + line
+        + "\n'NoneType' object has no attribute 'group'"
+    )
+
+
+NO_SHA256 = "prefetch unzip.exe sha1:%s size:167936 %s" % (SHA1, URL)
+BLOCK_NO_SHA1 = "add prefetch item name=a.exe sha256=%s size=10 url=%s" % (SHA256, URL)
+BLOCK_NO_HASHES = "add prefetch item name=a.exe size=10 url=%s" % URL
+NOHASH = "add nohash prefetch item name=a.exe url=%s" % URL
+
+# (input, validate_prefetch result, its own warnings in order). Today's
+# messages, captured before the change, without the parse_prefetch()
+# warnings that only repeated them (removed by issue #24).
+REGRESSION = [
+    (GOOD[0], True, []),
+    (GOOD[1], True, [SHA1_INFO]),
+    (GOOD[2], True, [SHA256_INFO]),
+    (GOOD[3], True, [SHA256_INFO]),
+    (GOOD[4], True, []),
+    (GOOD[5], True, []),
+    (GOOD[6], True, []),
+    (BAD["block sha1 not hex"], False, [_hash_error("sha1", 40, "z" * 40)]),
+    (BAD["block sha1 too short"], False, [_hash_error("sha1", 40, "8d9b5190aace52a")]),
+    (
+        BAD["block sha1 too short with good sha256"],
+        False,
+        [_hash_error("sha1", 40, "4cbd040533a2f43f")],
+    ),
+    (BAD["block sha256 not hex"], False, [_hash_error("sha256", 64, "g" * 64)]),
+    (BAD["block sha256 too short"], False, [_hash_error("sha256", 64, SHA256[:39])]),
+    (BAD["dict sha1 not a string"], False, [_hash_error("sha1", 40, 1234567890)]),
+    (
+        BAD["dict sha1 trailing newline"],
+        False,
+        [_hash_error("sha1", 40, SHA1[:-1] + "\n")],
+    ),
+    (BAD["dict sha1 underscores"], False, [_hash_error("sha1", 40, "_" * 40)]),
+    (
+        BAD["dict sha256 one bad char"],
+        False,
+        [_hash_error("sha256", 64, SHA256[:-1] + "x")],
+    ),
+    (BAD["dict sha256 too long"], False, [_hash_error("sha256", 64, SHA256 + "QQ")]),
+    (BAD["size negative"], False, [_unparsable(BAD["size negative"])]),
+    (BAD["size not a number"], False, [_unparsable(BAD["size not a number"])]),
+    (
+        BAD["size zero"],
+        False,
+        ["ERROR: prefetch size is invalid\n" + BAD["size zero"]],
+    ),
+    (BAD["statement sha1 not hex"], False, [_hash_error("sha1", 40, "z" * 40)]),
+    (BAD["statement sha256 not hex"], False, [_hash_error("sha256", 64, "g" * 64)]),
+    (NO_SHA256, True, [SHA256_INFO]),
+    (BLOCK_NO_SHA1, True, [SHA1_INFO]),
+    (
+        BLOCK_NO_HASHES,
+        False,
+        [SHA1_INFO, "ERROR: sha256 is missing but required\n" + BLOCK_NO_HASHES],
+    ),
+    (NOHASH, False, ["ERROR: prefetch size is missing\n" + NOHASH]),
+    (None, False, ["ERROR: prefetch is empty or invalid"]),
+    (
+        {"file_name": "a.exe", "file_sha1": SHA1, "download_url": URL},
+        False,
+        [
+            "ERROR: prefetch size is missing\n"
+            "NOTE: source was a prefetch dictionary already"
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize("prefetch,expected,messages", REGRESSION)
+def test_validate_result_and_warnings_unchanged(prefetch, expected, messages):
+    """validate_prefetch gives today's result and warnings, in order, once each"""
+    if isinstance(prefetch, dict):
+        prefetch = dict(prefetch)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        assert validate_prefetch(prefetch) is expected
+    assert [str(w.message) for w in record] == messages
