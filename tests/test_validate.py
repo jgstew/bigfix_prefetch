@@ -267,9 +267,10 @@ BLOCK_NO_SHA1 = "add prefetch item name=a.exe sha256=%s size=10 url=%s" % (SHA25
 BLOCK_NO_HASHES = "add prefetch item name=a.exe size=10 url=%s" % URL
 NOHASH = "add nohash prefetch item name=a.exe url=%s" % URL
 
-# (input, validate_prefetch result, its own warnings in order). Today's
-# messages, captured before the change, without the parse_prefetch()
-# warnings that only repeated them (removed by issue #24).
+# (input, validate_prefetch result, its warnings in order). These are the
+# validator's own messages as master gave them before issue #24; master also
+# passed on parse_prefetch()'s warnings, which only repeated them, and #24
+# deliberately dropped those.
 REGRESSION = [
     (GOOD[0], True, []),
     (GOOD[1], True, [SHA1_INFO]),

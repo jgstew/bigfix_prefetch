@@ -2,6 +2,8 @@
 file_name checks (#28) in prefetch_validate"""
 
 # pylint: disable=line-too-long
+# `== []` is meant: stray_tokens returns a list, never None
+# pylint: disable=use-implicit-booleaness-not-comparison
 
 import warnings
 
@@ -226,6 +228,13 @@ def test_code_nohash():
     assert "nohash" not in _codes(check_prefetch(BLOCK))
 
 
+def test_nohash_name_is_checked():
+    """a nohash item's name is checked, though it has no size to parse"""
+    assert "name-invalid" not in _codes(check_prefetch(NOHASH))
+    bad = check_prefetch(NOHASH.replace("name=a.exe", "name=CON"))
+    assert _only(bad, "name-invalid")["severity"] == "error"
+
+
 def test_nohash_is_case_insensitive():
     """`ADD NoHash Prefetch Item` is a nohash item too"""
     assert "nohash" in _codes(check_prefetch("ADD NoHash Prefetch Item name=a.exe"))
@@ -250,8 +259,8 @@ def test_parse_warnings_reported_once(line):
         warnings.simplefilter("always")
         validate_prefetch(line)
     messages = [str(w.message) for w in record]
-    assert not [m for m in messages if "sha256 is missing which is valid" in m]
-    assert not [m for m in messages if "missing sha1 which is unusual" in m]
+    # each reason once: exactly the validator's own messages, nothing repeated
+    assert messages == [p["message"] for p in result["problems"]]
 
 
 def test_check_does_not_change_dict_input():
@@ -305,6 +314,9 @@ def test_validate_replays_up_to_first_error():
 
 # --- #25: stray text ---
 
+SHA256_INFO = (
+    "INFO: sha256 is recommended, but missing. Please add it for future requirements."
+)
 SHA2_LINE = "prefetch a.exe sha1:%s size:5 %s sha2:%s" % (SHA1, URL, SHA256)
 STRAY = [
     (
@@ -356,6 +368,25 @@ def test_stray_tokens_clean(line):
 def test_comment_needs_whitespace_before():
     """`//` with no whitespace before it is not a comment"""
     assert stray_tokens(STATEMENT + " x// note") == ["x//", "note"]
+    line = BLOCK.replace("add prefetch item", "add prefetch item// x")
+    assert stray_tokens(line)[:2] == ["item//", "x"]
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        (STATEMENT + " " + URL, [URL]),
+        (STATEMENT + " https://e.com/b.exe", ["https://e.com/b.exe"]),
+        (STATEMENT + " SIZE:7", ["SIZE:7"]),
+        (BLOCK + " size=7", ["size=7"]),
+        (BLOCK + " url=https://e.com/b.exe", ["url=https://e.com/b.exe"]),
+        (BLOCK + " Name=b.exe", ["Name=b.exe"]),
+    ],
+)
+def test_repeated_field_is_stray(line, expected):
+    """a statement has one URL, and no field may appear twice: the parser
+    would silently use the first one"""
+    assert stray_tokens(line) == expected
 
 
 def test_stray_tokens_not_a_string():
@@ -383,7 +414,10 @@ def test_stray_text_is_info_by_default(line, expected):
         warnings.simplefilter("always")
         lenient = validate_prefetch(line)
     assert lenient is True
-    assert not [w for w in record if "syntax does not define" in str(w.message)]
+    # the same warnings as before stray text was checked: only sha2's row
+    # has no sha256
+    expected = [SHA256_INFO] if line == SHA2_LINE else []
+    assert [str(w.message) for w in record] == expected
 
 
 @pytest.mark.parametrize("line,expected", STRAY)
@@ -433,6 +467,8 @@ BAD_NAMES = [
     "con.txt",
     "LPT1.log",
     "com9",
+    "COM\u00b9",
+    "lpt\u00b3.txt",
     "Nul.tar.gz",
     "name.",
     "name ",
@@ -455,6 +491,7 @@ GOOD_NAMES = [
     "con-tool.exe",
     "COM10",
     "LPT0.log",
+    "COM\u2074",
     "a.exe;",
     "été.txt",
     "a" * 255,
