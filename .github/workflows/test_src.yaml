@@ -24,12 +24,12 @@ jobs:
     strategy:
       matrix:
         # ubuntu-24.04, not ubuntu-latest: ubuntu-latest (26.04) has no Python 3.9
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-26-intel, windows-latest]
         # https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json
         python-version: ['3.9', '3']
         exclude:
           # exclude versions github doesn't have runners for:
-          - os: macos-latest
+          - os: macos-26-intel
             python-version: '3.4'
           - os: ubuntu-24.04
             python-version: '3.1'
