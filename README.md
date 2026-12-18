@@ -31,7 +31,7 @@ See also: src/bigfix_prefetch/prefetch_parse.py
 
 ## SHA512
 
-Since 3.0.0, generated prefetches include sha512 after sha256 by default:
+Since 2.1.0, generated prefetches include sha512 after sha256 by default:
 
 ```
 prefetch a.exe sha1:<40 hex> size:5 https://e.com/a.exe sha256:<64 hex> sha512:<128 hex>

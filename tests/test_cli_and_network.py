@@ -40,7 +40,7 @@ def test_cli_file(tmp_path, monkeypatch, capsys):
 
 
 def test_cli_file_no_sha512(tmp_path, monkeypatch, capsys):
-    """--no-sha512 prints the prefetch without sha512, as before 3.0.0"""
+    """--no-sha512 prints the prefetch without sha512, as before 2.1.0"""
     path = tmp_path / "a.bin"
     path.write_bytes(KNOWN_BYTES)
     _run_module(
