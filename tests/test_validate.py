@@ -305,7 +305,7 @@ REGRESSION = [
     (
         BAD["size zero"],
         False,
-        ["ERROR: prefetch size is invalid\n" + BAD["size zero"]],
+        ["ERROR: prefetch size is invalid\n" + str(BAD["size zero"])],
     ),
     (BAD["statement sha1 not hex"], False, [_hash_error("sha1", 40, "z" * 40)]),
     (BAD["statement sha256 not hex"], False, [_hash_error("sha256", 64, "g" * 64)]),
