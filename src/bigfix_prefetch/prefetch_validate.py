@@ -11,9 +11,17 @@ BigFix Prefetches:
     - Must have sha256 to work with enhanced security (warn-optional-missing)
         - string of exactly 64 hexadecimal characters - case insensitive
 
+    - Must have a file name that works on every file system, if it has one
+        - see file_name_problem()
+    - With strict=True, must have no text its syntax does not define
+        - see stray_tokens()
+
 If enhanced security is a requirement, then SHA256 warnings become exceptions
 
 MD5 is never used, only provided for use with IOCs or similar weak validation
+
+check_prefetch() returns the problems as stable codes; validate_prefetch()
+returns a bool and warns the problems' messages.
 """
 
 import os.path
@@ -34,6 +42,60 @@ HASH_LENGTHS = (
     ("file_sha256", "sha256", 64),
 )
 
+# The fields each prefetch syntax defines, after `prefetch <name>` (a statement,
+# which also has one URL token) or `add [nohash] prefetch item` (a block item).
+# Field names match case-insensitively. This is the one list of allowed fields:
+# stray_tokens() builds on it, and anything else that needs it should too.
+PREFETCH_FIELDS = {
+    "statement": ("sha1", "sha256", "size"),
+    "block": ("name", "sha1", "sha256", "size", "url"),
+}
+
+# The problem codes check_prefetch() reports. They are part of the API: a code
+# keeps its meaning, and is never reused for something else.
+PROBLEM_CODES = (
+    "empty",
+    "unparsable",
+    "size-missing",
+    "size-not-positive",
+    "sha1-missing",
+    "sha1-bad-length",
+    "sha1-not-hex",
+    "sha256-missing",
+    "sha256-bad-length",
+    "sha256-not-hex",
+    "nohash",
+    "stray-text",
+    "name-invalid",
+)
+
+# info-only codes that validate_prefetch() does not turn into warnings, so its
+# warnings stay as they were before these codes existed
+NOT_WARNED_CODES = ("nohash", "stray-text")
+
+DICT_NOTE = "NOTE: source was a prefetch dictionary already"
+
+# a token is a run of non-space text; a {relevance substitution} counts as
+# non-space text even with spaces inside it
+TOKEN_RE = re.compile(r"(?:\{[^}]*\}|\S)+")
+BLOCK_PREFIX_RE = re.compile(r"\s*add\s+(?:nohash\s+)?prefetch\s+item\b", re.IGNORECASE)
+NOHASH_PREFIX_RE = re.compile(r"\s*add\s+nohash\s+prefetch\s+item\b", re.IGNORECASE)
+
+# (pattern, re flags, reason) for file names that fail on some file system
+NAME_RULES = (
+    (r"\A\.{0,2}\Z", 0, "%r is empty, '.' or '..'"),
+    (r"[\x00-\x1f\x7f]", 0, "%r has a control character"),
+    (r"\s", 0, "%r has whitespace"),
+    (r'[<>:"/\\|?*]', 0, "%r has a character Windows does not allow"),
+    (r"\.\Z", 0, "%r ends with '.'"),
+    (
+        r"\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)",
+        re.IGNORECASE,
+        "%r is a device name Windows reserves",
+    ),
+)
+NAME_MAX_BYTES = 255
+
 
 def is_hex_hash(value, length):
     """True if value is a string of exactly `length` hexadecimal characters"""
@@ -43,102 +105,319 @@ def is_hex_hash(value, length):
         return False
 
 
-def validate_prefetch(
-    prefetch_test, sha256_required=False
-):  # pylint: disable=too-many-return-statements,too-many-branches
-    """Validate the BigFix Prefetch"""
+def file_name_problem(name):
+    """Return why `name` is not a portable file name, or None if it is.
 
-    # prefetch must not be null, empty string, or falsey
-    if not prefetch_test:
-        warnings.warn("ERROR: prefetch is empty or invalid")
-        return False
+    A portable name works on every file system a BigFix client writes to:
+    not empty, `.` or `..`; no whitespace or control characters; none of
+    < > : " / \\ | ? *; not ending in `.`; not a device name Windows reserves
+    (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9, with or without an extension);
+    at most 255 bytes as UTF-8. A name with a `{relevance}` substitution is not
+    checked, because it is only known when the client runs.
+    """
+    if not isinstance(name, str):
+        return "%r is not a string" % (name,)
+    if "{" in name:
+        return None
+    for pattern, flags, reason in NAME_RULES:
+        if re.search(pattern, name, flags):
+            return reason % name
+    if len(name.encode("utf-8")) > NAME_MAX_BYTES:
+        return "%r is longer than %d bytes" % (name, NAME_MAX_BYTES)
+    return None
 
-    # if prefetch_one is not a dictionary, then parse it into one
-    if isinstance(prefetch_test, dict):
-        parsed_bigfix_prefetch = prefetch_test
-        if "raw_prefetch" not in parsed_bigfix_prefetch:
-            # adding a raw_prefetch value for later warnings
-            parsed_bigfix_prefetch["raw_prefetch"] = (
-                "NOTE: source was a prefetch dictionary already"
-            )
-    else:
-        try:
-            parsed_bigfix_prefetch = parse_prefetch(prefetch_test)
-        except AttributeError as err:
-            if str(err) != "'NoneType' object has no attribute 'group'":
-                raise
-            warnings.warn(
-                "ERROR: prefetch is invalid, could not be parsed\n"
-                + prefetch_test
-                + "\n"
-                + str(err)
-            )  # pylint: disable=line-too-long
-            return False
 
-    # print(parsed_bigfix_prefetch)
+def _line_tokens(line):
+    """the tokens of a line, up to a `//` comment that follows whitespace"""
+    tokens = TOKEN_RE.findall(line)
+    for index, token in enumerate(tokens):
+        if token.startswith("//"):
+            return tokens[:index]
+    return tokens
 
-    # if a hash is present, it must be hexadecimal of the right length
-    for hash_key, hash_name, hash_length in HASH_LENGTHS:
-        if hash_key in parsed_bigfix_prefetch:
-            if not is_hex_hash(parsed_bigfix_prefetch[hash_key], hash_length):
-                warnings.warn(
-                    "ERROR: %s must be exactly %d hexadecimal characters: %r"
-                    % (hash_name, hash_length, parsed_bigfix_prefetch[hash_key])
-                )
-                return False
 
-    # file_size must be present
-    if "file_size" not in parsed_bigfix_prefetch:
-        warnings.warn(
-            "ERROR: prefetch size is missing\n"
-            + str(parsed_bigfix_prefetch["raw_prefetch"])
+def _is_field(token, prefetch_type):
+    """True if token is a field that prefetch_type's syntax defines"""
+    names = "|".join(PREFETCH_FIELDS[prefetch_type])
+    if prefetch_type == "block":
+        return re.match(r"(?:%s)=" % names, token, re.IGNORECASE) is not None
+    if "://" in token:
+        return True  # the URL
+    return re.match(r"(?:%s):." % names, token, re.IGNORECASE) is not None
+
+
+def _split_line(line):
+    """(prefetch type, tokens after `prefetch <name>` or `add ... prefetch item`)"""
+    prefix = BLOCK_PREFIX_RE.match(line)
+    if prefix:
+        return "block", _line_tokens(line[prefix.end() :])
+    return "statement", _line_tokens(line)[2:]
+
+
+def stray_tokens(prefetch):
+    """Return the tokens of a prefetch line that its syntax does not define.
+
+    A statement is `prefetch <name>` then only sha1:, sha256:, size: and the
+    URL; a block item is `add prefetch item` (or `add nohash prefetch item`)
+    then only name=, sha1=, sha256=, size= and url=. A `// comment` after
+    whitespace ends the line. Anything that is not a string has no tokens.
+    """
+    if not isinstance(prefetch, str):
+        return []
+    prefetch_type, tokens = _split_line(prefetch)
+    return [token for token in tokens if not _is_field(token, prefetch_type)]
+
+
+def _name_as_written(line):
+    """the name in a line, with any words a space split off the end of it
+
+    `prefetch my file.exe sha1:...` parses as the name `my`; the name the
+    author wrote is `my file.exe`. Words that look like a field (with `=`
+    or `:`) are stray text, not part of the name.
+    """
+    prefix = BLOCK_PREFIX_RE.match(line)
+    if prefix:
+        prefetch_type = "block"
+        tokens = _line_tokens(line[prefix.end() :])
+        # the first name= token, if any (a missing one gives an empty name)
+        start = next(
+            (i for i, token in enumerate(tokens) if token.lower()[:5] == "name="),
+            len(tokens),
         )
-        return False
+        parts = [token[5:] for token in tokens[start : start + 1]]
+    else:
+        prefetch_type = "statement"
+        tokens = _line_tokens(line)
+        start = 1
+        parts = tokens[1:2]
+    for token in tokens[start + 1 :]:
+        if _is_field(token, prefetch_type) or "=" in token or ":" in token:
+            break
+        parts.append(token)
+    return " ".join(parts)
 
-    # file size must be an integer > 0
+
+def _problem(code, severity, message):
+    """one problem in a check_prefetch() result"""
+    return {"code": code, "severity": severity, "message": message}
+
+
+def _hash_format_problems(parsed):
+    """problems with the hashes that are present"""
+    problems = []
+    for hash_key, hash_name, hash_length in HASH_LENGTHS:
+        if hash_key not in parsed:
+            continue
+        value = parsed[hash_key]
+        if is_hex_hash(value, hash_length):
+            continue
+        if isinstance(value, str) and len(value) != hash_length:
+            code = hash_name + "-bad-length"
+        else:
+            code = hash_name + "-not-hex"
+        problems.append(
+            _problem(
+                code,
+                "error",
+                "ERROR: %s must be exactly %d hexadecimal characters: %r"
+                % (hash_name, hash_length, value),
+            )
+        )
+    return problems
+
+
+def _size_problems(parsed):
+    """problems with the size: missing, or not an integer > 0"""
+    if "file_size" not in parsed:
+        return [
+            _problem(
+                "size-missing",
+                "error",
+                "ERROR: prefetch size is missing\n" + str(parsed["raw_prefetch"]),
+            )
+        ]
     try:
-        file_size = int(parsed_bigfix_prefetch["file_size"])
+        file_size = int(parsed["file_size"])
     except (TypeError, ValueError):
         file_size = 0
     if file_size <= 0:
-        warnings.warn(
-            "ERROR: prefetch size is invalid\n"
-            + str(parsed_bigfix_prefetch["raw_prefetch"])
-        )
-        return False
+        return [
+            _problem(
+                "size-not-positive",
+                "error",
+                "ERROR: prefetch size is invalid\n" + str(parsed["raw_prefetch"]),
+            )
+        ]
+    return []
 
-    if "file_sha1" not in parsed_bigfix_prefetch:
-        # if a prefetch statement, then sha1 MUST be present
-        # pylint: disable=no-else-return
-        if (
-            "prefetch_type" in parsed_bigfix_prefetch
-            and parsed_bigfix_prefetch["prefetch_type"] == "statement"
-        ):
-            warnings.warn("ERROR: sha1 is mandatory in prefetch statement but missing")
-            return False
+
+def _missing_hash_problems(parsed, sha256_required):
+    """problems with missing hashes"""
+    problems = []
+    if "file_sha1" not in parsed:
+        if parsed.get("prefetch_type") == "statement":
+            # a prefetch statement must have sha1
+            problems.append(
+                _problem(
+                    "sha1-missing",
+                    "error",
+                    "ERROR: sha1 is mandatory in prefetch statement but missing",
+                )
+            )
         else:
-            # if 'file_sha1' is missing, then sha256 is mandatory
-            warnings.warn("Info: sha1 is missing, which is unusual")
+            # a block may leave out sha1, but then sha256 is mandatory
+            problems.append(
+                _problem(
+                    "sha1-missing", "info", "Info: sha1 is missing, which is unusual"
+                )
+            )
             sha256_required = True
-
-    # if sha256 is required but missing, then invalid
-    if "file_sha256" not in parsed_bigfix_prefetch:
-        if not sha256_required:
-            warnings.warn(
-                "INFO: \
-sha256 is recommended, but missing. Please add it for future requirements."
+    if "file_sha256" not in parsed:
+        if sha256_required:
+            problems.append(
+                _problem(
+                    "sha256-missing",
+                    "error",
+                    "ERROR: sha256 is missing but required\n"
+                    + str(parsed["raw_prefetch"]),
+                )
             )
         else:
-            warnings.warn(
-                "ERROR: \
-sha256 is missing but required\n"
-                + str(parsed_bigfix_prefetch["raw_prefetch"])
+            problems.append(
+                _problem(
+                    "sha256-missing",
+                    "info",
+                    "INFO: sha256 is recommended, but missing. "
+                    "Please add it for future requirements.",
+                )
             )
-            return False
+    return problems
 
-    # future: validate the characters within the name and URL
 
-    return True
+def _line_problems(line, parsed, strict):
+    """problems only a line can have: stray text and a name split by a space"""
+    problems = []
+    stray = stray_tokens(line)
+    if stray:
+        severity = "error" if strict else "info"
+        problems.append(
+            _problem(
+                "stray-text",
+                severity,
+                "%s: prefetch has text its syntax does not define: %s"
+                % (severity.upper(), ", ".join(stray)),
+            )
+        )
+    name = parsed.get("file_name")
+    if name is not None:
+        written = _name_as_written(line)
+        if written and written.startswith(name):
+            name = written
+        problems.extend(_name_problems(name))
+    return problems
+
+
+def _name_problems(name):
+    """a problem if the file name is not portable"""
+    reason = file_name_problem(name)
+    if reason is None:
+        return []
+    return [
+        _problem(
+            "name-invalid",
+            "error",
+            "ERROR: prefetch file_name is not portable: " + reason,
+        )
+    ]
+
+
+def _result(problems):
+    """a check_prefetch() result: valid unless a problem is an error"""
+    valid = not [p for p in problems if p["severity"] == "error"]
+    return {"valid": valid, "problems": problems}
+
+
+def check_prefetch(prefetch, sha256_required=False, strict=False):
+    """Check a BigFix prefetch, as a line or a parsed dictionary.
+
+    Returns {"valid": bool, "problems": [problem, ...]}, where each problem is
+    {"code": str, "severity": "error" or "info", "message": str}. The prefetch
+    is valid when no problem is an error. Codes are listed in PROBLEM_CODES and
+    in the README; match on codes, not on message text.
+
+    sha256_required=True makes a missing sha256 an error. strict=True makes
+    text that the line's syntax does not define (see stray_tokens()) an error;
+    otherwise it is info. A dictionary input is not changed. Unlike
+    parse_prefetch() and validate_prefetch(), this function does not warn.
+    """
+    if not prefetch:
+        return _result(
+            [_problem("empty", "error", "ERROR: prefetch is empty or invalid")]
+        )
+
+    if isinstance(prefetch, dict):
+        parsed = dict(prefetch)
+        parsed.setdefault("raw_prefetch", DICT_NOTE)
+        line = None
+    else:
+        line = prefetch
+        try:
+            # parse_prefetch's warnings repeat the problems reported here
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                parsed = parse_prefetch(line)
+        except AttributeError as err:
+            if str(err) != "'NoneType' object has no attribute 'group'":
+                raise
+            message = "ERROR: prefetch is invalid, could not be parsed\n"
+            return _result(
+                [_problem("unparsable", "error", message + line + "\n" + str(err))]
+            )
+
+    problems = []
+    if line is not None and NOHASH_PREFIX_RE.match(line):
+        problems.append(
+            _problem(
+                "nohash",
+                "info",
+                "INFO: nohash prefetch item: it has no size or hashes to check",
+            )
+        )
+    problems.extend(_hash_format_problems(parsed))
+    problems.extend(_size_problems(parsed))
+    problems.extend(_missing_hash_problems(parsed, sha256_required))
+    if line is None:
+        if "file_name" in parsed:
+            problems.extend(_name_problems(parsed["file_name"]))
+    else:
+        problems.extend(_line_problems(line, parsed, strict))
+    return _result(problems)
+
+
+def validate_prefetch(prefetch_test, sha256_required=False, strict=False):
+    """Validate the BigFix Prefetch: True if valid, else False.
+
+    The reasons are warned with warnings.warn(), as before; check_prefetch()
+    returns them as problem codes instead. Problems are warned in order up to
+    the first error. strict=True also rejects text the line's syntax does not
+    define. A dictionary input without raw_prefetch gets a note there.
+    """
+    if (
+        prefetch_test
+        and isinstance(prefetch_test, dict)
+        and "raw_prefetch" not in prefetch_test
+    ):
+        # kept for callers that relied on it
+        prefetch_test["raw_prefetch"] = DICT_NOTE
+
+    result = check_prefetch(prefetch_test, sha256_required, strict)
+    for problem in result["problems"]:
+        if problem["severity"] == "info" and problem["code"] in NOT_WARNED_CODES:
+            continue
+        warnings.warn(problem["message"])
+        if problem["severity"] == "error":
+            break  # validate_prefetch stopped at the first error
+    return result["valid"]
 
 
 def main():

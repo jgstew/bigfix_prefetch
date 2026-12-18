@@ -256,9 +256,15 @@ def test_parse_warnings_reported_once(line):
 
 def test_check_does_not_change_dict_input():
     """check_prefetch leaves a dict input as it was"""
-    prefetch = dict(DICT)
+    prefetch = {
+        "file_name": "a.exe",
+        "file_size": "5",
+        "file_sha1": SHA1,
+        "download_url": URL,
+    }
+    before = dict(prefetch)
     check_prefetch(prefetch)
-    assert prefetch == DICT
+    assert prefetch == before
 
 
 @pytest.mark.parametrize(
@@ -338,8 +344,7 @@ def test_stray_tokens(line, expected):
         STATEMENT.upper().replace("PREFETCH A.EXE", "prefetch a.exe"),
         BLOCK.replace("name=", "NAME=").replace("url=", "Url="),
         "  " + STATEMENT,
-        "prefetch {name of it} sha1:{x} size:{size of file \"a b\"} %s sha256:{y}"
-        % URL,
+        'prefetch {name of it} sha1:{x} size:{size of file "a b"} %s sha256:{y}' % URL,
     ],
 )
 def test_stray_tokens_clean(line):
@@ -453,7 +458,7 @@ GOOD_NAMES = [
     "a.exe;",
     "été.txt",
     "a" * 255,
-    "{parameter \"name\"}",
+    '{parameter "name"}',
     "{x}<>?.exe",
 ]
 
@@ -516,3 +521,23 @@ def test_lines_with_good_name_pass(name):
     """portable names in a line still validate"""
     line = "prefetch %s sha1:%s size:5 %s sha256:%s" % (name, SHA1, URL, SHA256)
     assert check_prefetch(line) == {"valid": True, "problems": []}
+
+
+def test_block_with_name_last():
+    """a block item may put name= last"""
+    line = "add prefetch item sha1=%s size=5 url=%s sha256=%s name=a.exe" % (
+        SHA1,
+        URL,
+        SHA256,
+    )
+    assert check_prefetch(line) == {"valid": True, "problems": []}
+    assert _codes(check_prefetch(line[: -len("a.exe")] + "CON")) == ["name-invalid"]
+
+
+def test_name_checked_as_parsed_when_line_has_another_shape():
+    """when the line does not start with `prefetch <name>`, the parsed name is
+    checked as it is, without words joined on from elsewhere in the line"""
+    line = "x prefetch a.exe sha1:%s size:5 %s sha256:%s" % (SHA1, URL, SHA256)
+    assert "name-invalid" not in _codes(check_prefetch(line))
+    line = line.replace("a.exe", "a<b>.exe")
+    assert "name-invalid" in _codes(check_prefetch(line))
