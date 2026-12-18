@@ -15,10 +15,11 @@ from conftest import KNOWN_BYTES, SRC_DIR, prefetch_dict_for
 
 from bigfix_prefetch import prefetch as prefetch_module
 from bigfix_prefetch import prefetch_from_url
-from bigfix_prefetch.prefetch import add_sha256_prefetch, prefetch
+from bigfix_prefetch.prefetch import add_sha256_prefetch, add_sha512_prefetch, prefetch
 
 SHA1 = hashlib.sha1(KNOWN_BYTES).hexdigest()
 SHA256 = hashlib.sha256(KNOWN_BYTES).hexdigest()
+SHA512 = hashlib.sha512(KNOWN_BYTES).hexdigest()
 
 
 @pytest.fixture(name="known")
@@ -242,7 +243,8 @@ def test_library_logger_has_null_handler():
 def test_add_sha256_to_statement(known):
     """a statement keeps its spelling and gains the right sha256"""
     text = "prefetch a.exe sha1:%s size:5 %s" % (SHA1, known["download_url"])
-    assert add_sha256_prefetch(text) == text + " sha256:" + SHA256
+    assert add_sha256_prefetch(text) == text + " sha256:%s sha512:%s" % (SHA256, SHA512)
+    assert add_sha256_prefetch(text, include_sha512=False) == text + " sha256:" + SHA256
 
 
 def test_add_sha256_to_block(known):
@@ -251,14 +253,17 @@ def test_add_sha256_to_block(known):
         SHA1,
         known["download_url"],
     )
-    assert add_sha256_prefetch(text) == text + " sha256=" + SHA256
+    assert add_sha256_prefetch(text) == text + " sha256=%s sha512=%s" % (SHA256, SHA512)
+    assert add_sha256_prefetch(text, include_sha512=False) == text + " sha256=" + SHA256
 
 
 def test_add_sha256_to_dict(known):
     """a dict input gives a statement, or a block when it says so"""
     no_sha256 = dict(known)
     del no_sha256["file_sha256"]
-    assert add_sha256_prefetch(dict(no_sha256)).endswith(" sha256:" + SHA256)
+    assert add_sha256_prefetch(dict(no_sha256)).endswith(
+        " sha256:%s sha512:%s" % (SHA256, SHA512)
+    )
     assert add_sha256_prefetch(dict(no_sha256, prefetch_type="block")).startswith(
         "add prefetch item name=a.exe "
     )
@@ -275,7 +280,7 @@ def test_add_sha256_url_containing_file_size(server):
     """a url containing 'file_size' is still read as a string prefetch"""
     url = server.serve("/file_size.exe", KNOWN_BYTES)
     out = add_sha256_prefetch("prefetch a.exe sha1:%s size:5 %s" % (SHA1, url))
-    assert out.endswith(" sha256:" + SHA256)
+    assert out.endswith(" sha256:%s sha512:%s" % (SHA256, SHA512))
 
 
 def test_add_sha256_mismatch_raises(known):
@@ -301,3 +306,78 @@ def test_main_runs_example(fake_urlopen, capsys):
     assert prefetch_module.main() is None
     assert opener.calls[0]["url"].endswith("unzip-5.52.exe")
     assert capsys.readouterr().out.strip() == "None"
+
+
+# --- add_sha512_prefetch ---
+
+
+def test_add_sha512_to_statement_with_sha256(known):
+    """a statement with sha256 gains sha512 after it, nothing else changes"""
+    text = "prefetch a.exe sha1:%s size:5 %s sha256:%s" % (
+        SHA1,
+        known["download_url"],
+        SHA256,
+    )
+    assert add_sha512_prefetch(text) == text + " sha512:" + SHA512
+
+
+def test_add_sha512_to_block_with_sha256(known):
+    """a block item with sha256 gains sha512= after it"""
+    text = "add prefetch item name=a.exe sha1=%s size=5 url=%s sha256=%s" % (
+        SHA1,
+        known["download_url"],
+        SHA256,
+    )
+    assert add_sha512_prefetch(text) == text + " sha512=" + SHA512
+
+
+def test_add_sha512_adds_missing_sha256_too(known):
+    """a sha1-only statement gains both sha256 and sha512"""
+    text = "prefetch a.exe sha1:%s size:5 %s" % (SHA1, known["download_url"])
+    assert add_sha512_prefetch(text) == text + " sha256:%s sha512:%s" % (
+        SHA256,
+        SHA512,
+    )
+
+
+def test_add_sha512_keeps_existing_sha512(known):
+    """a prefetch that already has the right sha512 comes back unchanged"""
+    text = "prefetch a.exe sha1:%s size:5 %s sha256:%s sha512:%s" % (
+        SHA1,
+        known["download_url"],
+        SHA256,
+        SHA512,
+    )
+    assert add_sha512_prefetch(text) == text
+    assert add_sha256_prefetch(text, include_sha512=False) == text
+
+
+def test_add_sha512_mismatch_raises(known):
+    """a download that does not match the sha1 raises ValueError naming sha512"""
+    text = "prefetch a.exe sha1:%s size:5 %s" % ("0" * 40, known["download_url"])
+    with pytest.raises(ValueError, match="sha512 not added"):
+        add_sha512_prefetch(text)
+
+
+def test_wrong_sha512_is_caught(known):
+    """a wrong sha512 next to a right sha1 and sha256 fails the check.
+
+    BigFix itself does not catch this (jgstew/bigfix_prefetch#19), so the
+    library must.
+    """
+    text = "prefetch a.exe sha1:%s size:5 %s sha256:%s sha512:%s" % (
+        SHA1,
+        known["download_url"],
+        SHA256,
+        "0" * 128,
+    )
+    assert prefetch(text, save_file=False) is None
+    with pytest.raises(ValueError, match="does not match"):
+        add_sha512_prefetch(text)
+
+
+def test_prefetch_result_has_sha512_unless_opted_out(known):
+    """prefetch() returns file_sha512 by default, and not with include_sha512=False"""
+    assert prefetch(dict(known), save_file=False)["file_sha512"] == SHA512
+    result = prefetch(dict(known), save_file=False, include_sha512=False)
+    assert "file_sha512" not in result

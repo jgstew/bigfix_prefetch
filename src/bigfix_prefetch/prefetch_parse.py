@@ -37,6 +37,10 @@ def parse_prefetch(prefetch):
             warnings.warn(
                 "sha256 is missing which is valid unless enhanced security is enforced"
             )
+        sha512 = re.search(r" sha512:(\w+)", prefetch)
+        if sha512:
+            # optional, and accepted by 10.x and 11.0.7 clients; no warning if absent
+            parsed_prefetch["file_sha512"] = sha512.group(1)
     if "size=" in prefetch:
         # print("- prefetch block:")
         # get file name:  / name=(\S+)/
@@ -66,6 +70,9 @@ def parse_prefetch(prefetch):
             warnings.warn(
                 "sha256 is missing which is valid unless enhanced security is enforced"
             )
+        sha512 = re.search(r" sha512=(\w+)", prefetch)
+        if sha512:
+            parsed_prefetch["file_sha512"] = sha512.group(1)
 
     return parsed_prefetch
 

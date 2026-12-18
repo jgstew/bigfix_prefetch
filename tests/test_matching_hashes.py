@@ -111,3 +111,45 @@ def test_main_prints_true(capsys):
     """the module example compares a prefetch with itself"""
     matching.main()
     assert capsys.readouterr().out.strip() == "True"
+
+
+# --- sha512 (#19) ---
+
+SHA512 = "cd" * 64
+
+
+def test_sha512_match():
+    """matching sha512 on both sides passes"""
+    one = _other(file_sha512=SHA512)
+    assert prefetches_have_matching_hashes(one, dict(one)) is True
+
+
+def test_sha512_mismatch_fails_even_with_matching_sha256():
+    """a different sha512 fails, though sha1 and sha256 match.
+
+    BigFix does not check sha512 next to sha256 (#19), so this is the check.
+    """
+    with pytest.warns(UserWarning, match="file_sha512 does not match"):
+        assert (
+            prefetches_have_matching_hashes(
+                _other(file_sha512=SHA512), _other(file_sha512="0" * 128)
+            )
+            is False
+        )
+
+
+def test_sha512_case_insensitive():
+    """sha512 is compared case-insensitively"""
+    assert (
+        prefetches_have_matching_hashes(
+            _other(file_sha512=SHA512), _other(file_sha512=SHA512.upper())
+        )
+        is True
+    )
+
+
+def test_sha512_on_one_side_only_is_ignored():
+    """sha512 on only one side is not compared"""
+    assert (
+        prefetches_have_matching_hashes(_other(file_sha512=SHA512), dict(BOTH)) is True
+    )

@@ -44,6 +44,8 @@ def prefetch_from_dictionary(prefetch_dictionary, prefetch_type=None):
         )
         if "file_sha256" in prefetch_dictionary:
             prefetch_output += " sha256=" + prefetch_dictionary["file_sha256"]
+        if "file_sha512" in prefetch_dictionary:
+            prefetch_output += " sha512=" + prefetch_dictionary["file_sha512"]
     else:
         # print(FORMAT_PREFETCH_STATEMENT)
         prefetch_output = FORMAT_PREFETCH_STATEMENT.format(
@@ -54,8 +56,10 @@ def prefetch_from_dictionary(prefetch_dictionary, prefetch_type=None):
         )
         if "file_sha256" in prefetch_dictionary:
             prefetch_output += " sha256:" + prefetch_dictionary["file_sha256"]
+        if "file_sha512" in prefetch_dictionary:
+            prefetch_output += " sha512:" + prefetch_dictionary["file_sha512"]
 
-    # if sha256, then append it to string
+    # sha256 and sha512, when present, come after the url, in that order
     return prefetch_output
 
 

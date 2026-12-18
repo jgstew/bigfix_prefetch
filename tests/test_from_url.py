@@ -54,8 +54,30 @@ def test_download_values(server):
         "file_sha1": hashlib.sha1(KNOWN_BYTES).hexdigest(),
         "file_sha256": hashlib.sha256(KNOWN_BYTES).hexdigest(),
         "file_md5": hashlib.md5(KNOWN_BYTES).hexdigest(),
+        "file_sha512": hashlib.sha512(KNOWN_BYTES).hexdigest(),
         "download_url": url + "?x=1",
     }
+
+
+def test_download_without_sha512(server):
+    """include_sha512=False leaves file_sha512 out, so the prefetch has none"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    result = url_to_prefetch(url, True, include_sha512=False)
+    assert "file_sha512" not in result
+    assert result["file_sha256"] == hashlib.sha256(KNOWN_BYTES).hexdigest()
+    assert "sha512" not in url_to_prefetch(url, include_sha512=False)
+
+
+def test_download_statement_ends_with_sha512(server):
+    """by default the generated statement ends with sha256 then sha512"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    assert url_to_prefetch(url).endswith(
+        " sha256:%s sha512:%s"
+        % (
+            hashlib.sha256(KNOWN_BYTES).hexdigest(),
+            hashlib.sha512(KNOWN_BYTES).hexdigest(),
+        )
+    )
 
 
 def test_download_returns_statement_by_default(server):

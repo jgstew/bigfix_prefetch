@@ -22,11 +22,38 @@ Name of file: ` *(prefetch |add prefetch item .*name=)(\S+) `
 Size: ` *(prefetch |add prefetch item ).*size(=|:)(\d+)( |\b)`
 SHA1: ` *(prefetch |add prefetch item ).*sha1(=|:)(\S{40})( |\b)`
 SHA256: ` *(prefetch |add prefetch item ).*sha256(=|:)(\S{64})( |\b)`
+SHA512: ` *(prefetch |add prefetch item ).*sha512(=|:)(\S{128})( |\b)`
 URL: ` *(prefetch .* (http\S+)|add prefetch item .*url=(\S+))( |\b)`
 - Prefetch block: ` *add prefetch item .*url=(\S+)( |\b)`
 - Prefetch: ` *prefetch .*size:\d+ (\S+)( |\b)`
 
 See also: src/bigfix_prefetch/prefetch_parse.py
+
+## SHA512
+
+Since 3.0.0, generated prefetches include sha512 after sha256 by default:
+
+```
+prefetch a.exe sha1:<40 hex> size:5 https://e.com/a.exe sha256:<64 hex> sha512:<128 hex>
+add prefetch item name=a.exe sha1=<40 hex> size=5 url=https://e.com/a.exe sha256=<64 hex> sha512=<128 hex>
+```
+
+BigFix 10.x and 11.0.7 clients accept sha512 in both spellings, so it is safe
+to add now and ready for root servers that require it later. To leave it out,
+pass `include_sha512=False` to `url_to_prefetch()`, `file_to_prefetch()`,
+`prefetch()` or `add_sha256_prefetch()`, or `--no-sha512` on the command line.
+
+`add_sha512_prefetch(line)` adds sha512 (and sha256, if missing) to an existing
+prefetch, the same way `add_sha256_prefetch()` adds sha256: it downloads the
+file, checks it against the size and every hash the line has, and returns the
+line with the new hashes after the URL.
+
+On a default root server, BigFix checks sha512 only when it is the line's only
+hash: a wrong sha512 next to a correct sha256 is not caught by BigFix
+([#19](https://github.com/jgstew/bigfix_prefetch/issues/19)). This library
+does check it: `prefetches_have_matching_hashes()` compares sha512 when both
+prefetches have it, so `prefetch()` and `add_sha512_prefetch()` reject a wrong
+one.
 
 ## Validating a prefetch
 
@@ -38,7 +65,9 @@ check_prefetch(line)     # {"valid": bool, "problems": [{"code", "severity", "me
 ```
 
 Both take a prefetch line (statement or block item) or a parsed dictionary,
-and the options `sha256_required=False` and `strict=False`. A prefetch is
+and the options `sha256_required=False`, `strict=False` and
+`sha512_required=False`. sha512 is optional: its absence is reported only when
+it is required. A prefetch is
 valid when none of its problems has severity `error`. `check_prefetch()` does
 not warn and does not change a dictionary it is given. `validate_prefetch()`
 warns each problem's message in order, up to the first error, as its own
@@ -64,6 +93,9 @@ never reused:
 | `nohash` | info | the line is an `add nohash prefetch item`; it has no size or hashes, so it also gets `size-missing` and is not valid |
 | `stray-text` | info, or error with `strict=True` | the line has text its syntax does not define |
 | `name-invalid` | error | the file name does not work on every file system |
+| `sha512-missing` | error, only when sha512 is required | there is no sha512 |
+| `sha512-bad-length` | error | sha512 is a string, but not 128 characters long |
+| `sha512-not-hex` | error | sha512 is not 128 hexadecimal characters (and not a wrong-length string) |
 
 `validate_prefetch()` does not warn the info-only `nohash` and `stray-text`
 problems, so they add no warnings to lines that passed before.
@@ -71,9 +103,10 @@ problems, so they add no warnings to lines that passed before.
 ### Stray text
 
 `stray_tokens(line)` lists the tokens the line's syntax does not define. A
-statement is `prefetch <name>` followed only by `sha1:`, `sha256:`, `size:`
-and one URL; a block item is `add prefetch item` (or `add nohash prefetch
-item`) followed only by `name=`, `sha1=`, `sha256=`, `size=` and `url=`. Field
+statement is `prefetch <name>` followed only by `sha1:`, `sha256:`,
+`sha512:`, `size:` and one URL; a block item is `add prefetch item` (or `add
+nohash prefetch item`) followed only by `name=`, `sha1=`, `sha256=`,
+`sha512=`, `size=` and `url=`. Field
 names match in any case, each field may appear only once (a repeat, such as a
 second URL, is stray: the parser uses the first), a `// comment` after
 whitespace ends the line, and a

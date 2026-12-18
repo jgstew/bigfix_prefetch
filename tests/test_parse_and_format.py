@@ -136,14 +136,25 @@ def test_format_main_prints_statement_and_block(capsys):
 # --- prefetch_from_file ---
 
 
-def _expected(body, name, url="http://localhost/unknown"):
-    return "prefetch %s sha1:%s size:%d %s sha256:%s" % (
+def _expected(body, name, url="http://localhost/unknown", sha512=True):
+    out = "prefetch %s sha1:%s size:%d %s sha256:%s" % (
         name,
         hashlib.sha1(body).hexdigest(),
         len(body),
         url,
         hashlib.sha256(body).hexdigest(),
     )
+    if sha512:
+        out += " sha512:" + hashlib.sha512(body).hexdigest()
+    return out
+
+
+def test_file_to_prefetch_without_sha512(tmp_path):
+    """include_sha512=False gives the prefetch without sha512, as before 3.0.0"""
+    path = tmp_path / "a.bin"
+    path.write_bytes(b"hello")
+    out = prefetch_from_file.file_to_prefetch(str(path), include_sha512=False)
+    assert out == _expected(b"hello", "a.bin", sha512=False)
 
 
 def test_file_to_prefetch_exact_output(tmp_path):
@@ -192,3 +203,76 @@ def test_file_to_prefetch_main(tmp_path, capsys):
     path.write_bytes(b"hello")
     prefetch_from_file.main(str(path))
     assert capsys.readouterr().out.strip() == _expected(b"hello", "a.bin")
+
+
+# --- sha512 (#19) ---
+
+# Lines a BigFix 11.0.7.61 client ran successfully (fixtures 135 and 137 in
+# jgstew's site; see #19): LICENSE from this repo at a pinned commit.
+L_URL = (
+    "https://raw.githubusercontent.com/jgstew/bigfix_prefetch/"
+    "09166318fc96aad8392bea59368b755065b96986/LICENSE"
+)
+L_SHA1 = "2582b9a45b46aa7cc464205f29324e25f2d925ac"
+L_SHA256 = "f5c7a7e322ec3acba5045bccaba6ef704179c2878370264b04590112bb401fba"
+L_SHA512 = (
+    "4b37d7f8c9385fd1154912cf5e0210d86302817a539164f5640d6671fd95435f"
+    "c477353dc605b5f41c8b1c0c1bcb9010d391a99aec97852754ed0e31ed9c2a03"
+)
+L_STATEMENT = "prefetch LICENSE.txt sha1:%s size:1063 %s sha256:%s sha512:%s" % (
+    L_SHA1,
+    L_URL,
+    L_SHA256,
+    L_SHA512,
+)
+L_BLOCK = (
+    "add prefetch item name=LICENSE.txt sha1=%s size=1063 url=%s sha256=%s sha512=%s"
+    % (L_SHA1, L_URL, L_SHA256, L_SHA512)
+)
+
+
+@pytest.mark.parametrize(
+    "text,prefetch_type", [(L_STATEMENT, "statement"), (L_BLOCK, "block")]
+)
+def test_parse_sha512(text, prefetch_type):
+    """sha512 is read from both spellings, and the other fields are unchanged"""
+    parsed = parse_prefetch(text)
+    assert parsed["prefetch_type"] == prefetch_type
+    assert parsed["file_sha512"] == L_SHA512
+    assert parsed["file_sha256"] == L_SHA256
+    assert parsed["file_sha1"] == L_SHA1
+    assert parsed["download_url"] == L_URL
+
+
+@pytest.mark.parametrize("text", [STATEMENT, BLOCK])
+def test_parse_without_sha512_has_no_key(text):
+    """a line without sha512 parses as before: no file_sha512 key"""
+    assert "file_sha512" not in parse_prefetch(text)
+
+
+@pytest.mark.parametrize("text", [L_STATEMENT, L_BLOCK])
+def test_sha512_round_trip(text):
+    """parse then format gives the same line back, sha512 included"""
+    assert (
+        prefetch_from_dictionary.prefetch_from_dictionary(parse_prefetch(text)) == text
+    )
+
+
+def test_format_sha512_comes_after_sha256():
+    """sha512 is written after sha256, in each spelling"""
+    with_sha512 = dict(DICT, file_sha512="a" * 128)
+    assert prefetch_from_dictionary.prefetch_from_dictionary(with_sha512) == (
+        STATEMENT + " sha512:" + "a" * 128
+    )
+    assert prefetch_from_dictionary.prefetch_from_dictionary(with_sha512, "block") == (
+        BLOCK + " sha512=" + "a" * 128
+    )
+
+
+def test_format_sha512_without_sha256():
+    """sha512 is written even when there is no sha256"""
+    only = {k: v for k, v in DICT.items() if k != "file_sha256"}
+    only["file_sha512"] = "b" * 128
+    assert prefetch_from_dictionary.prefetch_from_dictionary(only).endswith(
+        "%s sha512:%s" % (URL, "b" * 128)
+    )

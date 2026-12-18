@@ -12,7 +12,7 @@ import os.path
 import posixpath
 import ssl
 import sys
-from hashlib import md5, sha1, sha256
+from hashlib import md5, sha1, sha256, sha512
 
 try:  # Python 3
     from urllib.parse import urlparse
@@ -163,6 +163,21 @@ def _read_response(response, max_size, url, hashes, file_save=None):
     return size
 
 
+def _prefetch_dictionary(filename, size, hashes, url, include_sha512):
+    """the prefetch dictionary for a download; hashes are sha1, sha256, md5, sha512"""
+    prefetch_dictionary = {
+        "file_name": filename,
+        "file_size": size,
+        "file_sha1": hashes[0].hexdigest(),
+        "file_sha256": hashes[1].hexdigest(),
+        "file_md5": hashes[2].hexdigest(),
+    }
+    if include_sha512:
+        prefetch_dictionary["file_sha512"] = hashes[3].hexdigest()
+    prefetch_dictionary["download_url"] = url
+    return prefetch_dictionary
+
+
 # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
 def url_to_prefetch(
     url,
@@ -171,6 +186,7 @@ def url_to_prefetch(
     verify_tls=True,
     timeout=DEFAULT_TIMEOUT,
     max_size=None,
+    include_sha512=True,
 ):
     """stream down file from url and calculate size & hashes, output BigFix prefetch
 
@@ -179,11 +195,12 @@ def url_to_prefetch(
     timeout: seconds to wait to connect and for each read (default 60).
     max_size: stop and raise DownloadTooLargeError once more than this many
         bytes arrive (default DEFAULT_MAX_SIZE). At most max_size + 1 are read.
+    include_sha512: add file_sha512, so the prefetch has a sha512 (default
+        True). 10.x and 11.x clients accept it; pass False to leave it out.
     """
     if max_size is None:
         max_size = DEFAULT_MAX_SIZE
-    prefetch_dictionary = {}
-    hashes = sha1(), sha256(), md5()
+    hashes = sha1(), sha256(), md5(), sha512()
     size = 0
 
     filename = filename_from_url(url)
@@ -229,12 +246,9 @@ def url_to_prefetch(
         if file_save:
             file_save.close()
 
-    prefetch_dictionary["file_name"] = filename
-    prefetch_dictionary["file_size"] = size
-    prefetch_dictionary["file_sha1"] = hashes[0].hexdigest()
-    prefetch_dictionary["file_sha256"] = hashes[1].hexdigest()
-    prefetch_dictionary["file_md5"] = hashes[2].hexdigest()
-    prefetch_dictionary["download_url"] = url
+    prefetch_dictionary = _prefetch_dictionary(
+        filename, size, hashes, url, include_sha512
+    )
 
     if bool_return_dictionary:
         return prefetch_dictionary
