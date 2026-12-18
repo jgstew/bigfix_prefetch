@@ -150,7 +150,7 @@ def _expected(body, name, url="http://localhost/unknown", sha512=True):
 
 
 def test_file_to_prefetch_without_sha512(tmp_path):
-    """include_sha512=False gives the prefetch without sha512, as before 3.0.0"""
+    """include_sha512=False gives the prefetch without sha512, as before 2.1.0"""
     path = tmp_path / "a.bin"
     path.write_bytes(b"hello")
     out = prefetch_from_file.file_to_prefetch(str(path), include_sha512=False)

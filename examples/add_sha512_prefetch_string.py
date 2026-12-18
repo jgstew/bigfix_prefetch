@@ -4,7 +4,7 @@ This example is how to update a prefetch to add a sha512 hash (and sha256, if mi
 This WILL cause the file to be downloaded over the internet in the prefetch, though the file will not be saved to disk by default.
 """
 
-# NOTE: this example requires bigfix_prefetch 3.0.0+
+# NOTE: this example requires bigfix_prefetch 2.1.0+
 import bigfix_prefetch
 
 
