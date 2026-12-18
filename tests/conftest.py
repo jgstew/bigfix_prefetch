@@ -59,6 +59,21 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+PROXY_VARIABLES = (
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+)  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def no_proxy(monkeypatch):
+    """ignore any proxy settings, so requests to 127.0.0.1 stay local"""
+    for name in PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+
+
 @pytest.fixture
 def test_pip(request):
     """True when testing the installed package"""
