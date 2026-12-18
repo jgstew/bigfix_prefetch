@@ -27,7 +27,7 @@ jobs:
       matrix:
         # ubuntu-24.04, not ubuntu-latest: ubuntu-latest (26.04) has no Python 3.9
         # macos-26-intel, not macos-latest: macos-latest jobs sat queued with no
-        # runner until cancelled; Apple Silicon is tested locally instead
+        # runner until canceled; Apple Silicon is tested locally instead
         os: [ubuntu-24.04, macos-26-intel, windows-latest]
         # https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json
         python-version: ['3.9', '3']
