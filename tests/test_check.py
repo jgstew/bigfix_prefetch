@@ -578,3 +578,15 @@ def test_name_checked_as_parsed_when_line_has_another_shape():
     assert "name-invalid" not in _codes(check_prefetch(line))
     line = line.replace("a.exe", "a<b>.exe")
     assert "name-invalid" in _codes(check_prefetch(line))
+
+
+def test_name_length_limit_is_in_utf8_bytes():
+    """the limit is 255 bytes in UTF-8: 255 ASCII characters, fewer otherwise,
+    and the message says so"""
+    assert file_name_problem("a" * 255) is None
+    assert file_name_problem("é" * 127) is None  # 254 bytes
+    reason = file_name_problem("é" * 128)  # 128 characters, 256 bytes
+    assert reason.endswith(
+        "is longer than 255 bytes in UTF-8 (255 characters if all ASCII; "
+        "non-ASCII characters take 2 to 4 bytes each)"
+    )
