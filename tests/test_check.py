@@ -397,8 +397,15 @@ def test_stray_tokens_not_a_string():
 
 def test_fields_constant_drives_stray_tokens(monkeypatch):
     """PREFETCH_FIELDS is the one list of field names stray_tokens allows"""
-    assert PREFETCH_FIELDS["statement"] == ("sha1", "sha256", "size")
-    assert PREFETCH_FIELDS["block"] == ("name", "sha1", "sha256", "size", "url")
+    assert PREFETCH_FIELDS["statement"] == ("sha1", "sha256", "sha512", "size")
+    assert PREFETCH_FIELDS["block"] == (
+        "name",
+        "sha1",
+        "sha256",
+        "sha512",
+        "size",
+        "url",
+    )
     monkeypatch.setitem(PREFETCH_FIELDS, "statement", ("sha1", "sha256", "size", "md5"))
     assert stray_tokens(STATEMENT + " md5:abc") == []
 
@@ -590,3 +597,80 @@ def test_name_length_limit_is_in_utf8_bytes():
         "is longer than 255 bytes in UTF-8 (255 characters if all ASCII; "
         "non-ASCII characters take 2 to 4 bytes each)"
     )
+
+
+# --- sha512 (#19) ---
+
+SHA512 = "ab" * 64
+STATEMENT_512 = STATEMENT + " sha512:" + SHA512
+BLOCK_512 = BLOCK + " sha512=" + SHA512
+
+
+@pytest.mark.parametrize(
+    "prefetch", [STATEMENT_512, BLOCK_512, dict(DICT, file_sha512=SHA512)]
+)
+def test_sha512_is_valid_and_not_stray(prefetch):
+    """a well-formed sha512 is valid, even with strict=True, and not stray text"""
+    result = check_prefetch(prefetch, strict=True)
+    assert result["valid"] is True
+    assert result["problems"] == []
+    assert stray_tokens(prefetch) == []
+
+
+@pytest.mark.parametrize("prefetch", [STATEMENT, BLOCK, DICT])
+def test_missing_sha512_is_not_reported_by_default(prefetch):
+    """sha512 is optional: its absence is not a problem unless required"""
+    assert "sha512-missing" not in _codes(check_prefetch(prefetch))
+
+
+@pytest.mark.parametrize("prefetch", [STATEMENT, BLOCK, dict(DICT)])
+def test_sha512_required(prefetch):
+    """sha512_required=True makes a missing sha512 an error"""
+    result = check_prefetch(prefetch, sha512_required=True)
+    assert result["valid"] is False
+    assert _only(result, "sha512-missing")["severity"] == "error"
+    with pytest.warns(UserWarning, match="sha512 is missing but required"):
+        assert validate_prefetch(prefetch, sha512_required=True) is False
+
+
+@pytest.mark.parametrize("prefetch", [STATEMENT_512, BLOCK_512])
+def test_sha512_required_and_present(prefetch):
+    """with sha512 present, sha512_required=True passes"""
+    assert check_prefetch(prefetch, sha512_required=True)["valid"] is True
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert validate_prefetch(prefetch, sha512_required=True) is True
+
+
+@pytest.mark.parametrize(
+    "value,code",
+    [
+        ("ab" * 63, "sha512-bad-length"),
+        ("ab" * 65, "sha512-bad-length"),
+        ("zz" * 64, "sha512-not-hex"),
+        (12345, "sha512-not-hex"),
+    ],
+)
+def test_sha512_format_codes(value, code):
+    """a sha512 that is not 128 hex characters is an error with its own code"""
+    result = check_prefetch(dict(DICT, file_sha512=value))
+    assert result["valid"] is False
+    assert _only(result, code)["severity"] == "error"
+
+
+def test_sha512_format_in_a_line():
+    """a short sha512 in a line is reported too"""
+    result = check_prefetch(STATEMENT + " sha512:" + "ab" * 10)
+    assert _codes(result, "error") == ["sha512-bad-length"]
+
+
+def test_sha512_codes_are_listed():
+    """the new codes are in PROBLEM_CODES, after the older ones"""
+    codes = prefetch_validate.PROBLEM_CODES
+    assert codes[-3:] == ("sha512-missing", "sha512-bad-length", "sha512-not-hex")
+    assert len(set(codes)) == len(codes)
+
+
+def test_repeated_sha512_is_stray():
+    """a second sha512 is stray, like any repeated field"""
+    assert stray_tokens(STATEMENT_512 + " sha512:" + SHA512) == ["sha512:" + SHA512]

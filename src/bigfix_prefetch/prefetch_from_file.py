@@ -8,13 +8,16 @@ a bigfix prefetch statement."""
 from __future__ import absolute_import
 
 import os
-from hashlib import sha1, sha256
+from hashlib import sha1, sha256, sha512
 
 
-def file_to_prefetch(file_path, url="http://localhost/unknown"):
+def file_to_prefetch(file_path, url="http://localhost/unknown", include_sha512=True):
     """Return the bigfix prefetch generated from the provided file. URL optional.
-    This function only reads the file once but computes both hashes using chunks."""
-    hashes = sha1(), sha256()
+    This function only reads the file once but computes every hash using chunks.
+
+    include_sha512=False leaves sha512 out of the prefetch.
+    """
+    hashes = sha1(), sha256(), sha512()
     chunk_size = max(4 * 1024, max(each_hash.block_size for each_hash in hashes))
     file_size = 0
     # changing spaces in file name to underscores due to prefetch issues without it
@@ -39,13 +42,16 @@ def file_to_prefetch(file_path, url="http://localhost/unknown"):
     # print("Debug_Info:: file:" + file_path + " url:" + url + \
     #            " chunksize:" + str(chunk_size))
     # NOTE: this should probably return a hash so that the format can be handled elsewhere.
-    return "prefetch %s sha1:%s size:%d %s sha256:%s" % (
+    prefetch = "prefetch %s sha1:%s size:%d %s sha256:%s" % (
         file_name,
         hashes[0].hexdigest(),
         file_size,
         url,
         hashes[1].hexdigest(),
     )
+    if include_sha512:
+        prefetch += " sha512:" + hashes[2].hexdigest()
+    return prefetch
 
 
 def main(file_path="LICENSE"):

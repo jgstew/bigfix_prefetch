@@ -10,6 +10,9 @@ BigFix Prefetches:
         - string of exactly 40 hexadecimal characters - case insensitive
     - Must have sha256 to work with enhanced security (warn-optional-missing)
         - string of exactly 64 hexadecimal characters - case insensitive
+    - May have sha512 (BigFix 10.x and later accept it); with
+      sha512_required=True, must have it
+        - string of exactly 128 hexadecimal characters - case insensitive
 
     - Must have a file name that works on every file system, if it has one
         - see file_name_problem()
@@ -40,6 +43,7 @@ from bigfix_prefetch.prefetch_parse import parse_prefetch
 HASH_LENGTHS = (
     ("file_sha1", "sha1", 40),
     ("file_sha256", "sha256", 64),
+    ("file_sha512", "sha512", 128),
 )
 
 # The fields each prefetch syntax defines, after `prefetch <name>` (a statement,
@@ -47,8 +51,8 @@ HASH_LENGTHS = (
 # Field names match case-insensitively. This is the one list of allowed fields:
 # stray_tokens() builds on it, and anything else that needs it should too.
 PREFETCH_FIELDS = {
-    "statement": ("sha1", "sha256", "size"),
-    "block": ("name", "sha1", "sha256", "size", "url"),
+    "statement": ("sha1", "sha256", "sha512", "size"),
+    "block": ("name", "sha1", "sha256", "sha512", "size", "url"),
 }
 
 # The problem codes check_prefetch() reports. They are part of the API: a code
@@ -67,6 +71,9 @@ PROBLEM_CODES = (
     "nohash",
     "stray-text",
     "name-invalid",
+    "sha512-missing",
+    "sha512-bad-length",
+    "sha512-not-hex",
 )
 
 # info-only codes that validate_prefetch() does not turn into warnings, so its
@@ -170,9 +177,9 @@ def _split_line(line):
 def stray_tokens(prefetch):
     """Return the tokens of a prefetch line that its syntax does not define.
 
-    A statement is `prefetch <name>` then only sha1:, sha256:, size: and the
-    URL; a block item is `add prefetch item` (or `add nohash prefetch item`)
-    then only name=, sha1=, sha256=, size= and url=. Each field may appear
+    A statement is `prefetch <name>` then only sha1:, sha256:, sha512:, size:
+    and the URL; a block item is `add prefetch item` (or `add nohash prefetch
+    item`) then only name=, sha1=, sha256=, sha512=, size= and url=. Each field may appear
     once; a repeat is stray, since the parser uses only the first. A
     `// comment` after whitespace ends the line. Anything that is not a
     string has no tokens.
@@ -317,6 +324,19 @@ def _missing_hash_problems(parsed, sha256_required):
     return problems
 
 
+def _sha512_missing_problems(parsed, sha512_required):
+    """a problem if sha512 is required but missing; it is optional otherwise"""
+    if not sha512_required or "file_sha512" in parsed:
+        return []
+    return [
+        _problem(
+            "sha512-missing",
+            "error",
+            "ERROR: sha512 is missing but required\n" + str(parsed["raw_prefetch"]),
+        )
+    ]
+
+
 def _line_problems(line, parsed, strict):
     """problems only a line can have: stray text and a name split by a space"""
     problems = []
@@ -363,7 +383,9 @@ def _result(problems):
     return {"valid": valid, "problems": problems}
 
 
-def check_prefetch(prefetch, sha256_required=False, strict=False):
+def check_prefetch(
+    prefetch, sha256_required=False, strict=False, sha512_required=False
+):
     """Check a BigFix prefetch, as a line or a parsed dictionary.
 
     Returns {"valid": bool, "problems": [problem, ...]}, where each problem is
@@ -371,7 +393,9 @@ def check_prefetch(prefetch, sha256_required=False, strict=False):
     is valid when no problem is an error. Codes are listed in PROBLEM_CODES and
     in the README; match on codes, not on message text.
 
-    sha256_required=True makes a missing sha256 an error. strict=True makes
+    sha256_required=True makes a missing sha256 an error, and
+    sha512_required=True a missing sha512 (by default sha512 is optional and
+    its absence is not reported). strict=True makes
     text that the line's syntax does not define (see stray_tokens()) an error;
     otherwise it is info. A dictionary input is not changed. Unlike
     parse_prefetch() and validate_prefetch(), this function does not warn.
@@ -413,6 +437,7 @@ def check_prefetch(prefetch, sha256_required=False, strict=False):
     problems.extend(_hash_format_problems(parsed))
     problems.extend(_size_problems(parsed))
     problems.extend(_missing_hash_problems(parsed, sha256_required))
+    problems.extend(_sha512_missing_problems(parsed, sha512_required))
     if line is None:
         if "file_name" in parsed:
             problems.extend(_name_problems(parsed["file_name"]))
@@ -421,13 +446,16 @@ def check_prefetch(prefetch, sha256_required=False, strict=False):
     return _result(problems)
 
 
-def validate_prefetch(prefetch_test, sha256_required=False, strict=False):
+def validate_prefetch(
+    prefetch_test, sha256_required=False, strict=False, sha512_required=False
+):
     """Validate the BigFix Prefetch: True if valid, else False.
 
     The reasons are warned with warnings.warn(), as before; check_prefetch()
     returns them as problem codes instead. Problems are warned in order up to
     the first error. strict=True also rejects text the line's syntax does not
-    define. A dictionary input without raw_prefetch gets a note there.
+    define, and sha512_required=True requires a sha512. A dictionary input
+    without raw_prefetch gets a note there.
     """
     if (
         prefetch_test
@@ -437,7 +465,7 @@ def validate_prefetch(prefetch_test, sha256_required=False, strict=False):
         # kept for callers that relied on it
         prefetch_test["raw_prefetch"] = DICT_NOTE
 
-    result = check_prefetch(prefetch_test, sha256_required, strict)
+    result = check_prefetch(prefetch_test, sha256_required, strict, sha512_required)
     for problem in result["problems"]:
         if problem["severity"] == "info" and problem["code"] in NOT_WARNED_CODES:
             continue

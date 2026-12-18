@@ -52,6 +52,12 @@ def build_argument_parser():
         help="URL to use in prefetch statement if providing file path",
     )
     parser.add_argument(
+        "--no-sha512",
+        default=False,
+        action="store_true",
+        help="leave sha512 out of the prefetch (it is included by default)",
+    )
+    parser.add_argument(
         "--insecure",
         default=False,
         action="store_true",
@@ -71,13 +77,15 @@ def main(argv=None):
 
     try:
         prefetch_result = prefetch_from_file.file_to_prefetch(
-            args.filepath_or_url, args.override_url
+            args.filepath_or_url, args.override_url, include_sha512=not args.no_sha512
         )
         print(prefetch_result)
         return prefetch_result
     except FileNotFoundError:
         prefetch_result = prefetch_from_url.url_to_prefetch(
-            args.filepath_or_url, verify_tls=not args.insecure
+            args.filepath_or_url,
+            verify_tls=not args.insecure,
+            include_sha512=not args.no_sha512,
         )
         print(prefetch_result)
         return prefetch_result

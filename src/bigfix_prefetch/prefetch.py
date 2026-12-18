@@ -5,7 +5,8 @@ The downloaded file will be validated against the prefetch statement
 
 This validates both the prefetch and the resulting file downloaded are still valid
 
-Validation Steps: Size, SHA1, SHA256  (warn if sha256 is not present, but generate it)
+Validation Steps: Size, SHA1, SHA256, SHA512 (each one the prefetch has;
+warn if sha256 is not present, but generate it, and generate sha512 too)
 
 This script accepts a prefetch statement, or prefetch block, or a dictionary with prefetch info
 """
@@ -30,17 +31,47 @@ LOGGER = logging.getLogger(__name__)
 DEFAULT_TIMEOUT = bigfix_prefetch.prefetch_from_url.DEFAULT_TIMEOUT
 
 
+# pylint: disable=too-many-arguments,too-many-positional-arguments
 def add_sha256_prefetch(
-    prefetch_to_update, save_file=False, verify_tls=False, timeout=DEFAULT_TIMEOUT
+    prefetch_to_update,
+    save_file=False,
+    verify_tls=False,
+    timeout=DEFAULT_TIMEOUT,
+    include_sha512=True,
 ):
-    """This function will update a prefetch to add sha256
+    """This function will update a prefetch to add sha256, and sha512 too
 
-    The download is checked against the prefetch's size and sha1 (or sha256),
+    The download is checked against the prefetch's size and every hash it has,
     so TLS verification is off by default here, as before; pass verify_tls=True
-    to also require a trusted certificate.
+    to also require a trusted certificate. include_sha512=False adds only
+    sha256 (a sha512 the prefetch already has is kept).
 
     Raises ValueError if the download does not match the prefetch.
     """
+    return _add_hashes(
+        prefetch_to_update, save_file, verify_tls, timeout, include_sha512, "sha256"
+    )
+
+
+def add_sha512_prefetch(
+    prefetch_to_update, save_file=False, verify_tls=False, timeout=DEFAULT_TIMEOUT
+):
+    """This function will update a prefetch to add sha512 (and sha256 if missing)
+
+    BigFix 10.x and later clients accept sha512. Like add_sha256_prefetch(),
+    the download is checked against the prefetch's size and every hash it has.
+
+    Raises ValueError if the download does not match the prefetch.
+    """
+    return _add_hashes(
+        prefetch_to_update, save_file, verify_tls, timeout, True, "sha512"
+    )
+
+
+def _add_hashes(
+    prefetch_to_update, save_file, verify_tls, timeout, include_sha512, added
+):
+    """download and check the prefetch, then return it with the hashes added"""
 
     # get prefetch type: (block or statement)
     if isinstance(prefetch_to_update, dict):
@@ -50,11 +81,13 @@ def add_sha256_prefetch(
         prefetch_type = parsed["prefetch_type"]
 
     # get updated prefetch: (the False means the file will not be saved to disk)
-    updated_prefetch = prefetch(prefetch_to_update, save_file, verify_tls, timeout)
+    updated_prefetch = prefetch(
+        prefetch_to_update, save_file, verify_tls, timeout, include_sha512
+    )
     if updated_prefetch is None:
         raise ValueError(
-            "the download does not match the prefetch, sha256 not added: "
-            + str(prefetch_to_update)
+            "the download does not match the prefetch, %s not added: %s"
+            % (added, prefetch_to_update)
         )
 
     updated_prefetch["prefetch_type"] = prefetch_type
@@ -69,10 +102,13 @@ def prefetch(
     save_file=True,
     verify_tls=False,
     timeout=DEFAULT_TIMEOUT,
+    include_sha512=True,
 ):
     """actually prefetch the file and validate the file and prefetch data
 
     Returns the regenerated prefetch dictionary if the download matches, else None.
+    It has file_sha512 unless include_sha512 is False and the prefetch had none;
+    a sha512 the prefetch has is always checked.
     The download stops once it is larger than the prefetch's size.
     The download is checked against the prefetch's size and hashes, so TLS
     verification is off by default here, as before; verify_tls=True turns it on.
@@ -122,6 +158,9 @@ def prefetch(
     except bigfix_prefetch.prefetch_from_url.DownloadTooLargeError as err:
         LOGGER.error("prefetch does not match: %s", err)
         return None
+
+    if not include_sha512 and "file_sha512" not in parsed_prefetch:
+        test_prefetch.pop("file_sha512", None)
 
     LOGGER.debug("downloaded: %s", test_prefetch)
     LOGGER.debug("expected: %s", parsed_prefetch)

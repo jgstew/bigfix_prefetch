@@ -4,7 +4,7 @@ This script takes 2 prefetch statements, blocks, or dictionaries and validates t
 
 BigFix Prefetch Comparison:
     - Must have matching size
-    - Must have at least one hash in common (sha1 or sha256)
+    - Must have at least one hash in common (sha1, sha256 or sha512)
     - All common hashes must match
     - SHA256 must be present and matching for enhanced security (optional-warn-missing)
 
@@ -28,6 +28,7 @@ def prefetches_have_matching_hashes(
 ):  # pylint: disable=too-many-branches,too-many-return-statements
     """Compare the file size and hashes to make sure they match"""
     hash_comparison_pass = {
+        "sha512": None,
         "sha256": None,
         "sha1": None,
     }
@@ -54,6 +55,19 @@ def prefetches_have_matching_hashes(
     if int(parsed_prefetch_one["file_size"]) != int(parsed_prefetch_two["file_size"]):
         warnings.warn("ERROR: file_size does not match")
         return False
+
+    # check file_sha512 matches, when both have it. BigFix itself does not
+    # check a sha512 next to a sha256, so a wrong one is only caught here.
+    if ("file_sha512" in parsed_prefetch_one) and (
+        "file_sha512" in parsed_prefetch_two
+    ):
+        if (
+            parsed_prefetch_one["file_sha512"].lower()
+            != parsed_prefetch_two["file_sha512"].lower()
+        ):
+            warnings.warn("ERROR: file_sha512 does not match")
+            return False
+        hash_comparison_pass["sha512"] = True
 
     # check if file_sha256 is present
     if ("file_sha256" in parsed_prefetch_one) and (

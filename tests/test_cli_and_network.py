@@ -29,10 +29,41 @@ def test_cli_file(tmp_path, monkeypatch, capsys):
     path.write_bytes(KNOWN_BYTES)
     _run_module(monkeypatch, [str(path), "--override-url", "https://x.com/a.bin"])
     out = capsys.readouterr().out.strip()
+    assert out == (
+        "prefetch a.bin sha1:%s size:5 https://x.com/a.bin sha256:%s sha512:%s"
+        % (
+            hashlib.sha1(KNOWN_BYTES).hexdigest(),
+            hashlib.sha256(KNOWN_BYTES).hexdigest(),
+            hashlib.sha512(KNOWN_BYTES).hexdigest(),
+        )
+    )
+
+
+def test_cli_file_no_sha512(tmp_path, monkeypatch, capsys):
+    """--no-sha512 prints the prefetch without sha512, as before 3.0.0"""
+    path = tmp_path / "a.bin"
+    path.write_bytes(KNOWN_BYTES)
+    _run_module(
+        monkeypatch,
+        [str(path), "--override-url", "https://x.com/a.bin", "--no-sha512"],
+    )
+    out = capsys.readouterr().out.strip()
     assert out == "prefetch a.bin sha1:%s size:5 https://x.com/a.bin sha256:%s" % (
         hashlib.sha1(KNOWN_BYTES).hexdigest(),
         hashlib.sha256(KNOWN_BYTES).hexdigest(),
     )
+
+
+def test_cli_url_sha512_default_and_opt_out(server, monkeypatch, capsys):
+    """a url's prefetch ends with sha512 unless --no-sha512 is given"""
+    url = server.serve("/a.exe", KNOWN_BYTES)
+    _run_module(monkeypatch, [url])
+    out = capsys.readouterr().out.strip()
+    assert out.endswith(" sha512:" + hashlib.sha512(KNOWN_BYTES).hexdigest())
+    _run_module(monkeypatch, [url, "--no-sha512"])
+    out = capsys.readouterr().out.strip()
+    assert "sha512" not in out
+    assert out.endswith(" sha256:" + hashlib.sha256(KNOWN_BYTES).hexdigest())
 
 
 def test_cli_url(server, monkeypatch, capsys):
