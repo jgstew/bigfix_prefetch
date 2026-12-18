@@ -61,21 +61,16 @@ jobs:
         if: steps.tagged.outputs.tagged == 1
         run: python3 -m build
 
-      - name: Get Wheel File
+      # gh is preinstalled on GitHub's runners; this replaces the archived
+      # marvinpinto/action-automatic-releases (Node.js 12)
+      - name: Create GitHub release
         if: steps.tagged.outputs.tagged == 1
-        id: getwheelfile
-        shell: bash
-        run: echo "wheelfile=$(find "dist" -type f -name "*.whl")" >> "$GITHUB_OUTPUT"
-
-      - name: Automatically create github release
-        if: steps.tagged.outputs.tagged == 1
-        uses: "marvinpinto/action-automatic-releases@latest"
-        with:
-          repo_token: "${{ secrets.GITHUB_TOKEN }}"
-          automatic_release_tag: v${{ steps.getversion.outputs.version }}
-          prerelease: false
-          files: |
-            ${{ steps.getwheelfile.outputs.wheelfile }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.getversion.outputs.version }}
+        run: >-
+          gh release create "$TAG" dist/*.whl
+          --target "$GITHUB_SHA" --title "$TAG" --generate-notes
 
       - name: Publish distribution to PyPI
         if: steps.tagged.outputs.tagged == 1
