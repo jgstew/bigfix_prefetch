@@ -276,3 +276,15 @@ def test_format_sha512_without_sha256():
     assert prefetch_from_dictionary.prefetch_from_dictionary(only).endswith(
         "%s sha512:%s" % (URL, "b" * 128)
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        STATEMENT + " xsha512:" + "a" * 128,
+        BLOCK + " xsha512=" + "a" * 128,
+    ],
+)
+def test_parse_sha512_needs_a_word_boundary(text):
+    """a token that only ends in sha512 (xsha512) is not read as sha512"""
+    assert "file_sha512" not in parse_prefetch(text)

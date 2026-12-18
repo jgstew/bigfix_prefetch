@@ -153,3 +153,21 @@ def test_sha512_on_one_side_only_is_ignored():
     assert (
         prefetches_have_matching_hashes(_other(file_sha512=SHA512), dict(BOTH)) is True
     )
+
+
+def test_sha512_alone_is_enough_to_match():
+    """when sha512 is the only hash both have, a match passes on it alone"""
+    statement = "prefetch unzip.exe sha1:%s size:167936 %s sha512:%s" % (
+        SHA1,
+        URL,
+        SHA512,
+    )
+    block = (
+        "add prefetch item name=unzip.exe size=167936 url=%s sha256=%s sha512=%s"
+        % (
+            URL,
+            SHA256,
+            SHA512,
+        )
+    )
+    assert prefetches_have_matching_hashes(statement, block) is True
