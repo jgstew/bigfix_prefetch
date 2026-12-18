@@ -49,15 +49,10 @@ def prefetches_have_matching_hashes(
     else:
         parsed_prefetch_two = parse_prefetch(prefetch_two)
 
-    # Validate that file_size matches
-    try:
-        if int(parsed_prefetch_one["file_size"]) != int(
-            parsed_prefetch_two["file_size"]
-        ):
-            warnings.warn("ERROR: file_size does not match")
-            return False
-    except ValueError:
-        warnings.warn("ERROR: Invalid file_size")
+    # Validate that file_size matches. No try/except is needed here:
+    # validate_prefetch() above already rejected any size int() cannot convert.
+    if int(parsed_prefetch_one["file_size"]) != int(parsed_prefetch_two["file_size"]):
+        warnings.warn("ERROR: file_size does not match")
         return False
 
     # check if file_sha256 is present
