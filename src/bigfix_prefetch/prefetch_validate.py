@@ -116,8 +116,10 @@ def file_name_problem(name):
     not empty, `.` or `..`; no whitespace or control characters; none of
     < > : " / \\ | ? *; not ending in `.`; not a device name Windows reserves
     (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9, with or without an extension);
-    at most 255 bytes as UTF-8. A name with a `{relevance}` substitution is not
-    checked, because it is only known when the client runs.
+    at most 255 bytes in UTF-8, which is 255 characters for a plain ASCII
+    name but fewer for one with non-ASCII characters, which take 2 to 4 bytes
+    each. A name with a `{relevance}` substitution is not checked, because it
+    is only known when the client runs.
     """
     if not isinstance(name, str):
         return "%r is not a string" % (name,)
@@ -127,7 +129,11 @@ def file_name_problem(name):
         if re.search(pattern, name, flags):
             return reason % name
     if len(name.encode("utf-8")) > NAME_MAX_BYTES:
-        return "%r is longer than %d bytes" % (name, NAME_MAX_BYTES)
+        return (
+            "%r is longer than %d bytes in UTF-8 (%d characters if all ASCII; "
+            "non-ASCII characters take 2 to 4 bytes each)"
+            % (name, NAME_MAX_BYTES, NAME_MAX_BYTES)
+        )
     return None
 
 

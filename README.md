@@ -87,8 +87,9 @@ name must not be empty, `.` or `..`; must have no whitespace or control
 characters and none of `< > : " / \ | ? *`; must not end in `.`; must not be a
 device name Windows reserves (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`,
 `LPT1`-`LPT9`, and `COM`/`LPT` with a superscript 1, 2 or 3, in any case, with
-or without an extension); and must be at most 255 bytes as UTF-8 (the ext4
-limit, which is stricter than 255 characters for non-ASCII names). A name that
+or without an extension); and must be at most 255 bytes in UTF-8. That is 255
+characters for a plain ASCII name, but fewer for a name with non-ASCII
+characters, which take 2 to 4 bytes each (255 bytes is the ext4 limit). A name that
 is not a string (in a dictionary) is rejected. A name with a `{relevance substitution}` is not checked.
 In a line, a name that a space split (`prefetch my file.exe ...`) is checked
 as written, so it fails.
