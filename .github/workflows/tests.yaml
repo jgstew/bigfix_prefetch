@@ -1,0 +1,83 @@
+---
+name: tests
+
+# one job per OS/Python: test the source, then build the wheel, install it
+# and test the installed package (replaces test_src.yaml and test_pip.yaml)
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "src/**.py"
+      - "tests/**.py"
+      - "pyproject.toml"
+      - "setup.cfg"
+      - "requirements.txt"
+      - ".github/workflows/tests.yaml"
+  pull_request:
+    paths:
+      - "src/**.py"
+      - "tests/**.py"
+      - "pyproject.toml"
+      - "setup.cfg"
+      - "requirements.txt"
+      - ".github/workflows/tests.yaml"
+  workflow_dispatch:
+
+# a new push to a pull request cancels its older, still running tests
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# https://github.com/actions/setup-python
+jobs:
+  tests:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        # the oldest supported python (3.9) on linux, the latest python 3 everywhere
+        # ubuntu-24.04, not ubuntu-latest: ubuntu-latest (26.04) has no Python 3.9
+        # macos-26-intel, not macos-latest: macos-latest jobs sat queued with no
+        # runner until canceled; Apple Silicon is tested locally instead
+        # https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json
+        include:
+          - os: ubuntu-24.04
+            python-version: '3.9'
+          - os: ubuntu-24.04
+            python-version: '3'
+          - os: macos-26-intel
+            python-version: '3'
+          - os: windows-latest
+            python-version: '3'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Display Python version
+        run: python -c "import sys; print(sys.version)"
+
+      # pyinstaller is kept to make sure it still installs alongside the package
+      - name: Install build and test tools
+        run: pip install setuptools wheel build pyinstaller pytest pytest-cov
+
+      - name: Install requirements
+        shell: bash
+        run: if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+
+      - name: Test the source
+        run: python -m pytest --cov
+
+      - name: Build
+        run: python -m build
+
+      - name: Install the wheel
+        shell: bash
+        run: pip install dist/*.whl
+
+      - name: Test the installed package
+        run: python -m pytest --test-pip --cov
