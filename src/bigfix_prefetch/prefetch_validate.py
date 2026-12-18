@@ -78,8 +78,12 @@ DICT_NOTE = "NOTE: source was a prefetch dictionary already"
 # a token is a run of non-space text; a {relevance substitution} counts as
 # non-space text even with spaces inside it
 TOKEN_RE = re.compile(r"(?:\{[^}]*\}|\S)+")
-BLOCK_PREFIX_RE = re.compile(r"\s*add\s+(?:nohash\s+)?prefetch\s+item\b", re.IGNORECASE)
-NOHASH_PREFIX_RE = re.compile(r"\s*add\s+nohash\s+prefetch\s+item\b", re.IGNORECASE)
+BLOCK_PREFIX_RE = re.compile(
+    r"\s*add\s+(?:nohash\s+)?prefetch\s+item(?=\s|\Z)", re.IGNORECASE
+)
+NOHASH_PREFIX_RE = re.compile(
+    r"\s*add\s+nohash\s+prefetch\s+item(?=\s|\Z)", re.IGNORECASE
+)
 
 # (pattern, re flags, reason) for file names that fail on some file system
 NAME_RULES = (
@@ -89,7 +93,7 @@ NAME_RULES = (
     (r'[<>:"/\\|?*]', 0, "%r has a character Windows does not allow"),
     (r"\.\Z", 0, "%r ends with '.'"),
     (
-        r"\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)",
+        r"\A(?:CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3])(?:\.|\Z)",
         re.IGNORECASE,
         "%r is a device name Windows reserves",
     ),
@@ -136,14 +140,17 @@ def _line_tokens(line):
     return tokens
 
 
-def _is_field(token, prefetch_type):
-    """True if token is a field that prefetch_type's syntax defines"""
+def _field_name(token, prefetch_type):
+    """the field a token is in prefetch_type's syntax ("url" for a statement's
+    URL), or None if it is not one"""
     names = "|".join(PREFETCH_FIELDS[prefetch_type])
     if prefetch_type == "block":
-        return re.match(r"(?:%s)=" % names, token, re.IGNORECASE) is not None
-    if "://" in token:
-        return True  # the URL
-    return re.match(r"(?:%s):." % names, token, re.IGNORECASE) is not None
+        match = re.match(r"(%s)=" % names, token, re.IGNORECASE)
+    elif "://" in token:
+        return "url"
+    else:
+        match = re.match(r"(%s):." % names, token, re.IGNORECASE)
+    return match.group(1).lower() if match else None
 
 
 def _split_line(line):
@@ -159,13 +166,23 @@ def stray_tokens(prefetch):
 
     A statement is `prefetch <name>` then only sha1:, sha256:, size: and the
     URL; a block item is `add prefetch item` (or `add nohash prefetch item`)
-    then only name=, sha1=, sha256=, size= and url=. A `// comment` after
-    whitespace ends the line. Anything that is not a string has no tokens.
+    then only name=, sha1=, sha256=, size= and url=. Each field may appear
+    once; a repeat is stray, since the parser uses only the first. A
+    `// comment` after whitespace ends the line. Anything that is not a
+    string has no tokens.
     """
     if not isinstance(prefetch, str):
         return []
     prefetch_type, tokens = _split_line(prefetch)
-    return [token for token in tokens if not _is_field(token, prefetch_type)]
+    seen = []
+    stray = []
+    for token in tokens:
+        field = _field_name(token, prefetch_type)
+        if field is None or field in seen:
+            stray.append(token)
+        else:
+            seen.append(field)
+    return stray
 
 
 def _name_as_written(line):
@@ -191,7 +208,7 @@ def _name_as_written(line):
         start = 1
         parts = tokens[1:2]
     for token in tokens[start + 1 :]:
-        if _is_field(token, prefetch_type) or "=" in token or ":" in token:
+        if _field_name(token, prefetch_type) or "=" in token or ":" in token:
             break
         parts.append(token)
     return " ".join(parts)
@@ -309,6 +326,9 @@ def _line_problems(line, parsed, strict):
             )
         )
     name = parsed.get("file_name")
+    if name is None and NOHASH_PREFIX_RE.match(line):
+        # a nohash item has no size, so the parser did not read its name
+        name = _name_as_written(line) or None
     if name is not None:
         written = _name_as_written(line)
         if written and written.startswith(name):
@@ -380,7 +400,8 @@ def check_prefetch(prefetch, sha256_required=False, strict=False):
             _problem(
                 "nohash",
                 "info",
-                "INFO: nohash prefetch item: it has no size or hashes to check",
+                "INFO: nohash prefetch item: it has no size or hashes, "
+                "so its download cannot be checked",
             )
         )
     problems.extend(_hash_format_problems(parsed))
