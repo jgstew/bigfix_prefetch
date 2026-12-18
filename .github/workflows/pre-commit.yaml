@@ -1,16 +1,25 @@
 ---
 name: pre-commit
 
-on: [push, pull_request, workflow_dispatch]
+# on master and on pull requests (not on pushes to pull request branches,
+# which would run everything twice)
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+# a new push to a pull request cancels its older, still running run
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pre-commit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          # requites to grab the history of the PR
-          fetch-depth: 0
 
       - uses: actions/setup-python@v7
         with:
@@ -30,13 +39,7 @@ jobs:
           path: ~/.cache/pre-commit
           key: pre-commit-3|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml') }}
 
-      - name: pre-commit if pull request
-        if: github.event_name == 'pull_request'
-        run: >-
-          pre-commit run --show-diff-on-failure --color=always
-          --from-ref ${{ github.event.pull_request.base.sha }}
-          --to-ref ${{ github.event.pull_request.head.sha }}
-
-      - name: pre-commit if NOT pull request
-        if: github.event_name != 'pull_request'
+      # all files every time: this replaces the separate flake8, isort and
+      # pylint workflows, and is quick with the cache above
+      - name: Run pre-commit
         run: pre-commit run --show-diff-on-failure --color=always --all-files
