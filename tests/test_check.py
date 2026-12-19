@@ -377,15 +377,16 @@ def test_comment_needs_whitespace_before():
     [
         (STATEMENT + " " + URL, [URL]),
         (STATEMENT + " https://e.com/b.exe", ["https://e.com/b.exe"]),
-        (STATEMENT + " SIZE:7", ["SIZE:7"]),
-        (BLOCK + " size=7", ["size=7"]),
-        (BLOCK + " url=https://e.com/b.exe", ["url=https://e.com/b.exe"]),
-        (BLOCK + " Name=b.exe", ["Name=b.exe"]),
+        (STATEMENT + " SIZE:7", ["size:5"]),
+        (BLOCK + " size=7", ["size=5"]),
+        (BLOCK + " url=https://e.com/b.exe", ["url=" + URL]),
+        (BLOCK + " Name=b.exe", ["name=a.exe"]),
     ],
 )
 def test_repeated_field_is_stray(line, expected):
-    """a statement has one URL, and no field may appear twice: the parser
-    would silently use the first one"""
+    """a statement has one URL, and no field may appear twice: the client
+    reads the last copy of a field (fixtures 175-178), so the earlier copies
+    are the stray ones; a second URL in a statement is stray"""
     assert stray_tokens(line) == expected
 
 
@@ -578,13 +579,12 @@ def test_block_with_name_last():
     assert _codes(check_prefetch(line[: -len("a.exe")] + "CON")) == ["name-invalid"]
 
 
-def test_name_checked_as_parsed_when_line_has_another_shape():
-    """when the line does not start with `prefetch <name>`, the parsed name is
-    checked as it is, without words joined on from elsewhere in the line"""
+def test_statement_must_start_with_prefetch():
+    """a statement is read from `prefetch <name>` at the start of the line,
+    the same tokens stray_tokens() sees; `prefetch` later in the line is not
+    the command, so the line is unparsable"""
     line = "x prefetch a.exe sha1:%s size:5 %s sha256:%s" % (SHA1, URL, SHA256)
-    assert "name-invalid" not in _codes(check_prefetch(line))
-    line = line.replace("a.exe", "a<b>.exe")
-    assert "name-invalid" in _codes(check_prefetch(line))
+    assert _codes(check_prefetch(line)) == ["unparsable"]
 
 
 def test_name_length_limit_is_in_utf8_bytes():
@@ -678,5 +678,12 @@ def test_sha512_codes_are_listed():
 
 
 def test_repeated_sha512_is_stray():
-    """a second sha512 is stray, like any repeated field"""
-    assert stray_tokens(STATEMENT_512 + " sha512:" + SHA512) == ["sha512:" + SHA512]
+    """a repeated sha512 is stray, like any repeated field: the earlier copy"""
+    assert stray_tokens(STATEMENT_512 + " sha512:" + "0" * 128) == ["sha512:" + SHA512]
+
+
+def test_nohash_item_without_name_has_no_name_problem():
+    """a nohash item with no name= has no name to check (fixture 152 ran)"""
+    result = check_prefetch("add nohash prefetch item url=" + URL)
+    assert "name-invalid" not in _codes(result)
+    assert "nohash" in _codes(result)

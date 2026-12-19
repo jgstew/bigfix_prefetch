@@ -17,6 +17,7 @@ from bigfix_prefetch.prefetch_parse import parse_prefetch
 from bigfix_prefetch.prefetch_validate import (
     PROBLEM_CODES,
     check_prefetch,
+    stray_tokens,
     validate_prefetch,
 )
 from bigfix_prefetch.prefetches_have_matching_hashes import (
@@ -60,9 +61,14 @@ def _parsed_fields(text):
     return parsed
 
 
-def _case_problems(result):
-    """the field-name-case problems in a check_prefetch result"""
-    return [p for p in result["problems"] if p["code"] == "field-name-case"]
+def _case_problems(result, code="field-name-case"):
+    """the field-name-case (or another code's) problems in a check_prefetch result"""
+    return [p for p in result["problems"] if p["code"] == code]
+
+
+def _codes(result):
+    """the codes in a check_prefetch result, in order"""
+    return [p["code"] for p in result["problems"]]
 
 
 # --- parsing reads field names in any case ---
@@ -173,9 +179,10 @@ def test_parse_comment_inside_relevance_is_kept():
 # --- validation: field-name-case ---
 
 
-def test_field_name_case_is_a_problem_code():
-    """field-name-case is part of the problem code API, after the older codes"""
-    assert PROBLEM_CODES[-1] == "field-name-case"
+def test_case_codes_are_problem_codes():
+    """field-name-case and command-case are part of the problem code API,
+    after the older codes"""
+    assert PROBLEM_CODES[-2:] == ("field-name-case", "command-case")
 
 
 @pytest.mark.parametrize("prefetch", [STATEMENT, BLOCK])
@@ -268,25 +275,152 @@ def test_upper_case_sha512_counts_when_required():
     assert check_prefetch(text, sha512_required=True)["valid"] is True
 
 
-def test_case_ignores_comment_and_stray_text():
-    """a comment or stray text is not a field, so its case is not checked"""
+def test_case_ignores_comment():
+    """a comment is not a field, so its case is not checked"""
     text = STATEMENT + " // SIZE:5 SHA1:x"
     assert check_prefetch(text) == {"valid": True, "problems": []}
 
 
-def test_case_ignores_repeated_field():
-    """a repeated field is stray text; only the field read is case-checked"""
-    text = STATEMENT + " SIZE:5"
-    codes = [p["code"] for p in check_prefetch(text)["problems"]]
-    assert codes == ["stray-text"]
+def test_case_ignores_stray_text():
+    """stray text that is not a field name is not case-checked"""
+    for text in (STATEMENT + " Foo:1", STATEMENT + " SIZE", BLOCK + " Foo=1"):
+        assert _codes(check_prefetch(text)) == ["stray-text"], text
 
 
-def test_prefetch_command_case_is_not_a_field():
-    """`Prefetch` and `ADD PREFETCH ITEM` are commands, not field names"""
-    assert check_prefetch("P" + STATEMENT[1:])["valid"] is True
-    assert _case_problems(check_prefetch("P" + STATEMENT[1:])) == []
-    block = "ADD PREFETCH ITEM" + BLOCK[len("add prefetch item") :]
-    assert _case_problems(check_prefetch(block)) == []
+def test_case_checks_every_copy_of_a_repeated_field():
+    """a statement's SIZE: is an error even as the copy the client ignores"""
+    result = check_prefetch(STATEMENT + " SIZE:5")
+    assert _codes(result) == ["stray-text", "field-name-case"]
+    assert result["valid"] is False
+    result = check_prefetch(STATEMENT.replace("sha1:", "SHA1:x sha1:"))
+    assert [p["severity"] for p in _case_problems(result)] == ["warning"]
+    assert result["valid"] is True
+
+
+# --- command case: the client accepts any case (fixtures 134, 139, 169-172) ---
+
+
+@pytest.mark.parametrize(
+    "text, written",
+    [
+        ("PREFETCH" + STATEMENT[len("prefetch") :], "PREFETCH"),
+        ("pReFeTcH" + STATEMENT[len("prefetch") :], "pReFeTcH"),
+        ("Prefetch" + STATEMENT[len("prefetch") :], "Prefetch"),
+        ("ADD PREFETCH ITEM" + BLOCK[len("add prefetch item") :], "ADD PREFETCH ITEM"),
+        ("Add Prefetch Item" + BLOCK[len("add prefetch item") :], "Add Prefetch Item"),
+        (
+            "ADD NOHASH PREFETCH ITEM name=a.exe url=" + URL,
+            "ADD NOHASH PREFETCH ITEM",
+        ),
+    ],
+)
+def test_command_case_is_a_warning(text, written):
+    """a command that is not lowercase is a warning, never a field problem"""
+    result = check_prefetch(text)
+    problems = _case_problems(result, "command-case")
+    assert len(problems) == 1
+    assert problems[0]["severity"] == "warning"
+    assert problems[0]["message"].endswith(": " + written)
+    assert _case_problems(result) == []
+
+
+@pytest.mark.parametrize(
+    "text", [STATEMENT, BLOCK, "add nohash prefetch item name=a.exe url=" + URL]
+)
+def test_lowercase_command_has_no_case_problem(text):
+    """a lowercase command is the convention: no command-case problem"""
+    assert _case_problems(check_prefetch(text), "command-case") == []
+
+
+def test_upper_command_still_parses():
+    """an uppercase command parses the same as lowercase"""
+    assert _parsed_fields("PREFETCH" + STATEMENT[len("prefetch") :]) == dict(
+        EXPECTED, prefetch_type="statement"
+    )
+    assert _parsed_fields(
+        "ADD PREFETCH ITEM" + BLOCK[len("add prefetch item") :]
+    ) == dict(EXPECTED, prefetch_type="block")
+
+
+# --- size text inside a URL is part of the URL (fixtures 173, 174) ---
+
+
+@pytest.mark.parametrize(
+    "text, url",
+    [
+        (
+            STATEMENT.replace(URL, URL + "?size=9999&FileSize=9999"),
+            URL + "?size=9999&FileSize=9999",
+        ),
+        (
+            STATEMENT.replace(URL, URL + "?a=size:9999&b=Size:9999"),
+            URL + "?a=size:9999&b=Size:9999",
+        ),
+        (
+            BLOCK.replace(URL, URL + "?a=size:9999&b=Size:9999"),
+            URL + "?a=size:9999&b=Size:9999",
+        ),
+        (
+            BLOCK.replace(URL, URL + "?size=9999&FileSize=9999"),
+            URL + "?size=9999&FileSize=9999",
+        ),
+    ],
+)
+def test_size_text_in_url_is_part_of_the_url(text, url):
+    """a URL whose query has size= or size: is read whole, and the line is valid"""
+    parsed = _parsed_fields(text)
+    assert parsed["download_url"] == url
+    assert parsed["file_size"] == "5"
+    assert check_prefetch(text, strict=True) == {"valid": True, "problems": []}
+
+
+# --- a repeated field: the client reads the last copy (fixtures 175-178) ---
+
+
+@pytest.mark.parametrize(
+    "text, sep",
+    [(STATEMENT, ":"), (BLOCK, "=")],
+)
+def test_repeated_field_reads_the_last_copy(text, sep):
+    """sha256 twice: the parser reads the last copy, like the client, and the
+    earlier copy is the stray one"""
+    other = "0" * 64
+    line = text.replace("sha256" + sep, "sha256%s%s sha256%s" % (sep, other, sep))
+    assert _parsed_fields(line)["file_sha256"] == SHA256
+    assert stray_tokens(line) == ["sha256%s%s" % (sep, other)]
+    line = text.replace(
+        "sha256%s%s" % (sep, SHA256),
+        "sha256%s%s sha256%s%s" % (sep, SHA256, sep, other),
+    )
+    assert _parsed_fields(line)["file_sha256"] == other
+    assert stray_tokens(line) == ["sha256%s%s" % (sep, SHA256)]
+
+
+def test_parser_and_validator_read_the_same_token():
+    """the token the parser reads is the one the validator case-checks as read"""
+    line = STATEMENT.replace("sha1:", "Sha1:{x} sha1:")
+    assert _parsed_fields(line)["file_sha1"] == SHA1
+    assert stray_tokens(line) == ["Sha1:{x}"]
+    line = STATEMENT.replace("size:5", "SIZE:x size:5")
+    assert _parsed_fields(line)["file_size"] == "5"
+    assert stray_tokens(line) == ["SIZE:x"]
+
+
+def test_relevance_text_is_not_a_field():
+    """field-like text inside a {relevance} URL is not read as a field"""
+    url = 'https://e.com/{"a sha256:' + "0" * 64 + '"}'
+    line = STATEMENT.replace(URL, url)
+    parsed = _parsed_fields(line)
+    assert parsed["download_url"] == url
+    assert parsed["file_sha256"] == SHA256
+
+
+def test_matching_hashes_uses_the_last_copy():
+    """a wrong first copy that the client ignores does not fail the comparison"""
+    line = STATEMENT.replace("sha256:", "sha256:%s sha256:" % ("0" * 64))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert prefetches_have_matching_hashes(line, STATEMENT) is True
 
 
 def test_dictionary_has_no_case_problem():
