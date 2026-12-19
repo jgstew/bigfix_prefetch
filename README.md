@@ -98,6 +98,7 @@ never reused:
 | `sha512-bad-length` | error | sha512 is a string, but not 128 characters long |
 | `sha512-not-hex` | error | sha512 is not 128 hexadecimal characters (and not a wrong-length string) |
 | `field-name-case` | warning, or error for a statement's `size:` | a field name is not lowercase; see [Field name case](#field-name-case) |
+| `command-case` | warning | the `prefetch` or `add [nohash] prefetch item` command is not lowercase |
 
 `validate_prefetch()` does not warn the info-only `nohash` and `stray-text`
 problems, so they add no warnings to lines that passed before.
@@ -109,18 +110,25 @@ statement is `prefetch <name>` followed only by `sha1:`, `sha256:`,
 `sha512:`, `size:` and one URL; a block item is `add prefetch item` (or `add
 nohash prefetch item`) followed only by `name=`, `sha1=`, `sha256=`,
 `sha512=`, `size=` and `url=`. Field
-names match in any case, each field may appear only once (a repeat, such as a
-second URL, is stray: the parser uses the first), a `// comment` after
-whitespace ends the line, and a
-`{relevance substitution}` counts as one token even with spaces in it. The
-allowed fields are in `PREFETCH_FIELDS`.
+names match in any case, and each field may appear only once. When a field
+appears more than once, the client reads the **last** copy, so the earlier
+copies are stray, and `parse_prefetch()` reads the last copy too. A
+statement's second URL is stray. A `// comment` after whitespace ends the
+line, and a `{relevance substitution}` counts as one token even with spaces in
+it. The allowed fields are in `PREFETCH_FIELDS`.
+
+`parse_prefetch()` reads its fields from these same tokens. A line that
+starts with `add prefetch item` or `add nohash prefetch item` (in any case) is
+a block item, and any other line is a statement, so field-like text inside a
+URL, such as `?size=9999` or `Size:9999` in a query string, stays part of the
+URL.
 
 ### Field name case
 
 Field names are lowercase by convention. `parse_prefetch()` reads them in any
 case, and ignores a trailing `// comment` the same way `stray_tokens()` does.
 `check_prefetch()` reports each field name that is not lowercase as
-`field-name-case`:
+`field-name-case`, including a repeated copy the client ignores:
 
 - **error** for a statement's `size:` (such as `SIZE:` or `SiZe:`): a BigFix
   11.0.7.61 client rejects the whole line with "Prefetch command syntax error."
@@ -129,8 +137,14 @@ case, and ignores a trailing `// comment` the same way `stray_tokens()` does.
   breaks convention. A warning does not make a prefetch invalid, and
   `validate_prefetch()` warns it.
 
-The fields that must be lowercase are in `LOWERCASE_REQUIRED`. These results
-come from test actions on a real client; see
+The fields that must be lowercase are in `LOWERCASE_REQUIRED`.
+
+The commands are lowercase by convention too. The client accepts `prefetch`,
+`add prefetch item` and `add nohash prefetch item` in any case (`PREFETCH`,
+`pReFeTcH`, `Add Prefetch Item`, `ADD NOHASH PREFETCH ITEM`), so a command that
+is not lowercase is a `command-case` **warning**.
+
+These results come from test actions on a real client; see
 [#35](https://github.com/jgstew/bigfix_prefetch/issues/35).
 
 ### File names

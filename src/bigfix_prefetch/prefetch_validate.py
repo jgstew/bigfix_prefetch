@@ -37,7 +37,15 @@ site.addsitedir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # import bigfix_prefetch.prefetch_parse  # pylint: disable=import-error,wrong-import-position
 
-from bigfix_prefetch.prefetch_parse import TOKEN_RE, parse_prefetch
+from bigfix_prefetch import prefetch_parse
+from bigfix_prefetch.prefetch_parse import (
+    BLOCK_PREFIX_RE,
+    NOHASH_PREFIX_RE,
+    field_name,
+    line_tokens,
+    parse_prefetch,
+    sort_tokens,
+)
 
 # (dictionary key, display name, number of hex characters)
 HASH_LENGTHS = (
@@ -46,15 +54,9 @@ HASH_LENGTHS = (
     ("file_sha512", "sha512", 128),
 )
 
-# The fields each prefetch syntax defines, after `prefetch <name>` (a statement,
-# which also has one URL token) or `add [nohash] prefetch item` (a block item).
-# Field names match case-insensitively, though lowercase is the convention (see
-# LOWERCASE_REQUIRED). This is the one list of allowed fields: stray_tokens()
-# builds on it, and anything else that needs it should too.
-PREFETCH_FIELDS = {
-    "statement": ("sha1", "sha256", "sha512", "size"),
-    "block": ("name", "sha1", "sha256", "sha512", "size", "url"),
-}
+# The fields each syntax defines; the parser owns the list, and it stays part
+# of this module's API too (the same dictionary, not a copy)
+PREFETCH_FIELDS = prefetch_parse.PREFETCH_FIELDS
 
 # The fields a client rejects in any case but lowercase: a BigFix 11.0.7.61
 # client gives "Prefetch command syntax error." for a statement's SIZE: or
@@ -85,6 +87,7 @@ PROBLEM_CODES = (
     "sha512-bad-length",
     "sha512-not-hex",
     "field-name-case",
+    "command-case",
 )
 
 # info-only codes that validate_prefetch() does not turn into warnings, so its
@@ -92,13 +95,6 @@ PROBLEM_CODES = (
 NOT_WARNED_CODES = ("nohash", "stray-text")
 
 DICT_NOTE = "NOTE: source was a prefetch dictionary already"
-
-BLOCK_PREFIX_RE = re.compile(
-    r"\s*add\s+(?:nohash\s+)?prefetch\s+item(?=\s|\Z)", re.IGNORECASE
-)
-NOHASH_PREFIX_RE = re.compile(
-    r"\s*add\s+nohash\s+prefetch\s+item(?=\s|\Z)", re.IGNORECASE
-)
 
 # (pattern, re flags, reason) for file names that fail on some file system
 NAME_RULES = (
@@ -152,71 +148,29 @@ def file_name_problem(name):
     return None
 
 
-def _line_tokens(line):
-    """the tokens of a line, up to a `//` comment that follows whitespace"""
-    tokens = TOKEN_RE.findall(line)
-    for index, token in enumerate(tokens):
-        if token.startswith("//"):
-            return tokens[:index]
-    return tokens
-
-
-def _field_name(token, prefetch_type):
-    """the field a token is in prefetch_type's syntax ("url" for a statement's
-    URL), or None if it is not one"""
-    names = "|".join(PREFETCH_FIELDS[prefetch_type])
-    if prefetch_type == "block":
-        match = re.match(r"(%s)=" % names, token, re.IGNORECASE)
-    elif "://" in token:
-        return "url"
-    else:
-        match = re.match(r"(%s):." % names, token, re.IGNORECASE)
-    return match.group(1).lower() if match else None
-
-
-def _split_line(line):
-    """(prefetch type, tokens after `prefetch <name>` or `add ... prefetch item`)"""
-    prefix = BLOCK_PREFIX_RE.match(line)
-    if prefix:
-        return "block", _line_tokens(line[prefix.end() :])
-    return "statement", _line_tokens(line)[2:]
-
-
-def _sort_tokens(line):
-    """(prefetch type, [(field, token) for each field read], [stray tokens])"""
-    prefetch_type, tokens = _split_line(line)
-    fields = []
-    stray = []
-    for token in tokens:
-        field = _field_name(token, prefetch_type)
-        if field is None or field in [seen for seen, _ in fields]:
-            stray.append(token)
-        else:
-            fields.append((field, token))
-    return prefetch_type, fields, stray
-
-
 def stray_tokens(prefetch):
     """Return the tokens of a prefetch line that its syntax does not define.
 
     A statement is `prefetch <name>` then only sha1:, sha256:, sha512:, size:
     and the URL; a block item is `add prefetch item` (or `add nohash prefetch
-    item`) then only name=, sha1=, sha256=, sha512=, size= and url=. Each field may appear
-    once; a repeat is stray, since the parser uses only the first. A
-    `// comment` after whitespace ends the line. Anything that is not a
+    item`) then only name=, sha1=, sha256=, sha512=, size= and url=. Each
+    field may appear once; for a repeat, the client reads the last copy, so
+    the earlier copies are stray (see sort_tokens()). A statement's second URL
+    is stray. A `// comment` after whitespace ends the line. Anything that is not a
     string has no tokens.
     """
     if not isinstance(prefetch, str):
         return []
-    return _sort_tokens(prefetch)[2]
+    return sort_tokens(prefetch)[2]
 
 
 def _field_case_problems(line):
-    """a problem for each field read whose name is not lowercase: an error
-    where the client requires lowercase, else a warning"""
-    prefetch_type, fields, _ = _sort_tokens(line)
+    """a problem for each token that names a field, read or repeated, whose
+    name is not lowercase: an error where the client requires lowercase, else
+    a warning"""
+    prefetch_type, _, _, named = sort_tokens(line)
     problems = []
-    for field, token in fields:
+    for field, token in named:
         if field == "url" and prefetch_type == "statement":
             continue  # a statement's URL has no field name
         written = token[: len(field) + 1]
@@ -243,6 +197,26 @@ def _field_case_problems(line):
     return problems
 
 
+def _command_case_problems(line):
+    """a warning if the prefetch command is not lowercase; the client accepts
+    any case (fixtures 134, 139 and 169-172), but lowercase is the convention"""
+    prefix = BLOCK_PREFIX_RE.match(line)
+    if prefix:
+        written = " ".join(prefix.group().split())
+    else:
+        tokens = line_tokens(line)
+        written = tokens[0] if tokens and tokens[0].lower() == "prefetch" else ""
+    if written == written.lower():
+        return []
+    return [
+        _problem(
+            "command-case",
+            "warning",
+            "WARNING: prefetch commands are lowercase by convention: " + written,
+        )
+    ]
+
+
 def _name_as_written(line):
     """the name in a line, with any words a space split off the end of it
 
@@ -253,20 +227,19 @@ def _name_as_written(line):
     prefix = BLOCK_PREFIX_RE.match(line)
     if prefix:
         prefetch_type = "block"
-        tokens = _line_tokens(line[prefix.end() :])
-        # the first name= token, if any (a missing one gives an empty name)
-        start = next(
-            (i for i, token in enumerate(tokens) if token.lower()[:5] == "name="),
-            len(tokens),
-        )
+        tokens = line_tokens(line[prefix.end() :])
+        # the last name= token, which the client reads (a missing one gives
+        # an empty name)
+        starts = [i for i, token in enumerate(tokens) if token.lower()[:5] == "name="]
+        start = starts[-1] if starts else len(tokens)
         parts = [token[5:] for token in tokens[start : start + 1]]
     else:
         prefetch_type = "statement"
-        tokens = _line_tokens(line)
+        tokens = line_tokens(line)
         start = 1
         parts = tokens[1:2]
     for token in tokens[start + 1 :]:
-        if _field_name(token, prefetch_type) or "=" in token or ":" in token:
+        if field_name(token, prefetch_type) or "=" in token or ":" in token:
             break
         parts.append(token)
     return " ".join(parts)
@@ -397,16 +370,14 @@ def _line_problems(line, parsed, strict):
                 % (severity.upper(), ", ".join(stray)),
             )
         )
+    problems.extend(_command_case_problems(line))
     problems.extend(_field_case_problems(line))
-    name = parsed.get("file_name")
-    if name is None and NOHASH_PREFIX_RE.match(line):
-        # a nohash item has no size, so the parser did not read its name
-        name = _name_as_written(line) or None
-    if name is not None:
-        written = _name_as_written(line)
-        if written and written.startswith(name):
-            name = written
-        problems.extend(_name_problems(name))
+    # the name as written, with any words a space split off the parsed name;
+    # a nohash item has no size, so the parser did not read its name at all
+    if "file_name" in parsed or NOHASH_PREFIX_RE.match(line):
+        name = _name_as_written(line)
+        if name:
+            problems.extend(_name_problems(name))
     return problems
 
 
@@ -437,16 +408,18 @@ def check_prefetch(
 
     Returns {"valid": bool, "problems": [problem, ...]}, where each problem is
     {"code": str, "severity": "error", "warning" or "info", "message": str}.
-    The prefetch is valid when no problem is an error. Codes are listed in PROBLEM_CODES and
-    in the README; match on codes, not on message text.
+    The prefetch is valid when no problem is an error. Codes are listed in
+    PROBLEM_CODES and in the README; match on codes, not on message text.
 
     sha256_required=True makes a missing sha256 an error, and
     sha512_required=True a missing sha512 (by default sha512 is optional and
-    its absence is not reported). strict=True makes
-    text that the line's syntax does not define (see stray_tokens()) an error;
-    otherwise it is info. A field name that is not lowercase is a warning, or
-    an error where the client requires lowercase (see LOWERCASE_REQUIRED). A dictionary input is not changed. Unlike
-    parse_prefetch() and validate_prefetch(), this function does not warn.
+    its absence is not reported). strict=True makes text that the line's
+    syntax does not define (see stray_tokens()) an error; otherwise it is
+    info. A field name that is not lowercase is a warning, or an error where
+    the client requires lowercase (see LOWERCASE_REQUIRED), and a prefetch
+    command that is not lowercase is a warning. A dictionary input is not
+    changed. Unlike parse_prefetch() and validate_prefetch(), this function
+    does not warn.
     """
     if not prefetch:
         return _result(
