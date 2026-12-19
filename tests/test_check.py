@@ -667,7 +667,13 @@ def test_sha512_format_in_a_line():
 def test_sha512_codes_are_listed():
     """the new codes are in PROBLEM_CODES, after the older ones"""
     codes = prefetch_validate.PROBLEM_CODES
-    assert codes[-3:] == ("sha512-missing", "sha512-bad-length", "sha512-not-hex")
+    start = codes.index("sha512-missing")
+    assert codes[start : start + 3] == (
+        "sha512-missing",
+        "sha512-bad-length",
+        "sha512-not-hex",
+    )
+    assert codes.index("name-invalid") < start
     assert len(set(codes)) == len(codes)
 
 

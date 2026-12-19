@@ -10,67 +10,75 @@ from __future__ import absolute_import
 import re
 import warnings
 
+# a token is a run of non-space text; a {relevance substitution} counts as
+# non-space text even with spaces inside it
+TOKEN_RE = re.compile(r"(?:\{[^}]*\}|\S)+")
+
+
+def strip_comment(line):
+    """the line up to a `//` comment that follows whitespace
+
+    `//` inside a token, as in a URL, or inside a {relevance substitution},
+    does not start a comment.
+    """
+    for token in TOKEN_RE.finditer(line):
+        if token.group().startswith("//"):
+            return line[: token.start()]
+    return line
+
+
+def _search(pattern, text):
+    """re.search, with field names matched in any case"""
+    return re.search(pattern, text, re.IGNORECASE)
+
 
 def parse_prefetch(prefetch):
-    """parse bigfix prefetch using regex"""
+    """parse bigfix prefetch using regex
+
+    Field names match in any case, though lowercase is the convention (see
+    check_prefetch()), and a trailing `// comment` is ignored.
+    """
     parsed_prefetch = {}
     parsed_prefetch["raw_prefetch"] = prefetch
+    line = strip_comment(prefetch)
 
-    if "size:" in prefetch:
-        # print("- prefetch statement:")
-        # get file name:  /prefetch (\S+) /
-        # get size:  / size:(\d+) /
-        # get sha1:  / sha1:(\w{40}) /
-        # get sha256:  / sha256:(\w{64})/
-        # get url:  / (\S+://\S+)/
+    if _search(r"size:", line):
         parsed_prefetch["prefetch_type"] = "statement"
-        parsed_prefetch["file_name"] = re.search(r"prefetch (\S+) ", prefetch).group(1)
-        parsed_prefetch["file_size"] = re.search(r" size:(\d+) ", prefetch).group(1)
-        parsed_prefetch["file_sha1"] = re.search(r" sha1:(\w+) ", prefetch).group(1)
-        parsed_prefetch["download_url"] = re.search(r" (\S+://\S+)", prefetch).group(1)
+        parsed_prefetch["file_name"] = _search(r"prefetch (\S+) ", line).group(1)
+        parsed_prefetch["file_size"] = _search(r" size:(\d+) ", line).group(1)
+        parsed_prefetch["file_sha1"] = _search(r" sha1:(\w+) ", line).group(1)
+        parsed_prefetch["download_url"] = _search(r" (\S+://\S+)", line).group(1)
         try:
             # NOTE: sha256 is technically optional, though now "mandatory" for some configs
-            parsed_prefetch["file_sha256"] = re.search(
-                r" sha256:(\w+)", prefetch
-            ).group(1)
+            parsed_prefetch["file_sha256"] = _search(r" sha256:(\w+)", line).group(1)
         except AttributeError:
             warnings.warn(
                 "sha256 is missing which is valid unless enhanced security is enforced"
             )
-        sha512 = re.search(r" sha512:(\w+)", prefetch)
+        sha512 = _search(r" sha512:(\w+)", line)
         if sha512:
             # optional, and accepted by 10.x and 11.0.7 clients; no warning if absent
             parsed_prefetch["file_sha512"] = sha512.group(1)
-    if "size=" in prefetch:
-        # print("- prefetch block:")
-        # get file name:  / name=(\S+)/
-        # get size:  / size=(\d+)/
-        # get sha1:  / sha1=(\w{40})/
-        # get sha256:  / sha256=(\w{64})/
-        # get url:  / url=(\S+://\S+)/
+    if _search(r"size=", line):
         parsed_prefetch["prefetch_type"] = "block"
-        parsed_prefetch["file_name"] = re.search(r" name=(\S+)", prefetch).group(1)
-        parsed_prefetch["file_size"] = re.search(r" size=(\d+)", prefetch).group(1)
+        parsed_prefetch["file_name"] = _search(r" name=(\S+)", line).group(1)
+        parsed_prefetch["file_size"] = _search(r" size=(\d+)", line).group(1)
         try:
             # NOTE: sha1 is NOT required for prefetch blocks, but always expected
-            parsed_prefetch["file_sha1"] = re.search(r" sha1=(\w+)", prefetch).group(1)
+            parsed_prefetch["file_sha1"] = _search(r" sha1=(\w+)", line).group(1)
         except AttributeError:
             warnings.warn(
                 "prefetch block is missing sha1 which is unusual, but technically valid"
             )
-        parsed_prefetch["download_url"] = re.search(
-            r" url=(\S+://\S+)", prefetch
-        ).group(1)
+        parsed_prefetch["download_url"] = _search(r" url=(\S+://\S+)", line).group(1)
         try:
             # NOTE: sha256 is technically optional, though now "mandatory" for some configs
-            parsed_prefetch["file_sha256"] = re.search(
-                r" sha256=(\w+)", prefetch
-            ).group(1)
+            parsed_prefetch["file_sha256"] = _search(r" sha256=(\w+)", line).group(1)
         except AttributeError:
             warnings.warn(
                 "sha256 is missing which is valid unless enhanced security is enforced"
             )
-        sha512 = re.search(r" sha512=(\w+)", prefetch)
+        sha512 = _search(r" sha512=(\w+)", line)
         if sha512:
             parsed_prefetch["file_sha512"] = sha512.group(1)
 

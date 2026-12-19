@@ -37,7 +37,7 @@ site.addsitedir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # import bigfix_prefetch.prefetch_parse  # pylint: disable=import-error,wrong-import-position
 
-from bigfix_prefetch.prefetch_parse import parse_prefetch
+from bigfix_prefetch.prefetch_parse import TOKEN_RE, parse_prefetch
 
 # (dictionary key, display name, number of hex characters)
 HASH_LENGTHS = (
@@ -48,11 +48,21 @@ HASH_LENGTHS = (
 
 # The fields each prefetch syntax defines, after `prefetch <name>` (a statement,
 # which also has one URL token) or `add [nohash] prefetch item` (a block item).
-# Field names match case-insensitively. This is the one list of allowed fields:
-# stray_tokens() builds on it, and anything else that needs it should too.
+# Field names match case-insensitively, though lowercase is the convention (see
+# LOWERCASE_REQUIRED). This is the one list of allowed fields: stray_tokens()
+# builds on it, and anything else that needs it should too.
 PREFETCH_FIELDS = {
     "statement": ("sha1", "sha256", "sha512", "size"),
     "block": ("name", "sha1", "sha256", "sha512", "size", "url"),
+}
+
+# The fields a client rejects in any case but lowercase: a BigFix 11.0.7.61
+# client gives "Prefetch command syntax error." for a statement's SIZE: or
+# SiZe:, but accepts every other field name in any case (#35). Any other
+# non-lowercase field name is only a warning, for breaking convention.
+LOWERCASE_REQUIRED = {
+    "statement": ("size",),
+    "block": (),
 }
 
 # The problem codes check_prefetch() reports. They are part of the API: a code
@@ -74,6 +84,7 @@ PROBLEM_CODES = (
     "sha512-missing",
     "sha512-bad-length",
     "sha512-not-hex",
+    "field-name-case",
 )
 
 # info-only codes that validate_prefetch() does not turn into warnings, so its
@@ -82,9 +93,6 @@ NOT_WARNED_CODES = ("nohash", "stray-text")
 
 DICT_NOTE = "NOTE: source was a prefetch dictionary already"
 
-# a token is a run of non-space text; a {relevance substitution} counts as
-# non-space text even with spaces inside it
-TOKEN_RE = re.compile(r"(?:\{[^}]*\}|\S)+")
 BLOCK_PREFIX_RE = re.compile(
     r"\s*add\s+(?:nohash\s+)?prefetch\s+item(?=\s|\Z)", re.IGNORECASE
 )
@@ -174,6 +182,20 @@ def _split_line(line):
     return "statement", _line_tokens(line)[2:]
 
 
+def _sort_tokens(line):
+    """(prefetch type, [(field, token) for each field read], [stray tokens])"""
+    prefetch_type, tokens = _split_line(line)
+    fields = []
+    stray = []
+    for token in tokens:
+        field = _field_name(token, prefetch_type)
+        if field is None or field in [seen for seen, _ in fields]:
+            stray.append(token)
+        else:
+            fields.append((field, token))
+    return prefetch_type, fields, stray
+
+
 def stray_tokens(prefetch):
     """Return the tokens of a prefetch line that its syntax does not define.
 
@@ -186,16 +208,39 @@ def stray_tokens(prefetch):
     """
     if not isinstance(prefetch, str):
         return []
-    prefetch_type, tokens = _split_line(prefetch)
-    seen = []
-    stray = []
-    for token in tokens:
-        field = _field_name(token, prefetch_type)
-        if field is None or field in seen:
-            stray.append(token)
+    return _sort_tokens(prefetch)[2]
+
+
+def _field_case_problems(line):
+    """a problem for each field read whose name is not lowercase: an error
+    where the client requires lowercase, else a warning"""
+    prefetch_type, fields, _ = _sort_tokens(line)
+    problems = []
+    for field, token in fields:
+        if field == "url" and prefetch_type == "statement":
+            continue  # a statement's URL has no field name
+        written = token[: len(field) + 1]
+        if written == written.lower():
+            continue
+        if field in LOWERCASE_REQUIRED[prefetch_type]:
+            problems.append(
+                _problem(
+                    "field-name-case",
+                    "error",
+                    "ERROR: a prefetch %s rejects a field name that is not "
+                    "lowercase: %s" % (prefetch_type, written),
+                )
+            )
         else:
-            seen.append(field)
-    return stray
+            problems.append(
+                _problem(
+                    "field-name-case",
+                    "warning",
+                    "WARNING: prefetch field names are lowercase by convention: "
+                    + written,
+                )
+            )
+    return problems
 
 
 def _name_as_written(line):
@@ -338,7 +383,8 @@ def _sha512_missing_problems(parsed, sha512_required):
 
 
 def _line_problems(line, parsed, strict):
-    """problems only a line can have: stray text and a name split by a space"""
+    """problems only a line can have: stray text, field name case, and a
+    name split by a space"""
     problems = []
     stray = stray_tokens(line)
     if stray:
@@ -351,6 +397,7 @@ def _line_problems(line, parsed, strict):
                 % (severity.upper(), ", ".join(stray)),
             )
         )
+    problems.extend(_field_case_problems(line))
     name = parsed.get("file_name")
     if name is None and NOHASH_PREFIX_RE.match(line):
         # a nohash item has no size, so the parser did not read its name
@@ -389,15 +436,16 @@ def check_prefetch(
     """Check a BigFix prefetch, as a line or a parsed dictionary.
 
     Returns {"valid": bool, "problems": [problem, ...]}, where each problem is
-    {"code": str, "severity": "error" or "info", "message": str}. The prefetch
-    is valid when no problem is an error. Codes are listed in PROBLEM_CODES and
+    {"code": str, "severity": "error", "warning" or "info", "message": str}.
+    The prefetch is valid when no problem is an error. Codes are listed in PROBLEM_CODES and
     in the README; match on codes, not on message text.
 
     sha256_required=True makes a missing sha256 an error, and
     sha512_required=True a missing sha512 (by default sha512 is optional and
     its absence is not reported). strict=True makes
     text that the line's syntax does not define (see stray_tokens()) an error;
-    otherwise it is info. A dictionary input is not changed. Unlike
+    otherwise it is info. A field name that is not lowercase is a warning, or
+    an error where the client requires lowercase (see LOWERCASE_REQUIRED). A dictionary input is not changed. Unlike
     parse_prefetch() and validate_prefetch(), this function does not warn.
     """
     if not prefetch:
