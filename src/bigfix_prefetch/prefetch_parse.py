@@ -117,8 +117,12 @@ def _required(match):
 
 
 def _optional_hash(parsed_prefetch, read, field, missing_warning=None):
-    """add file_<field> if the line has it, else warn missing_warning"""
-    match = _value(read, field, r"(\w+)")
+    """add file_<field> if the line has it, else warn missing_warning
+
+    The value is read as written, even when malformed, so check_prefetch()
+    reports it with its format code rather than as a missing hash.
+    """
+    match = _value(read, field, r"(.*)")
     if match:
         parsed_prefetch["file_" + field] = match.group(1)
     elif missing_warning:
@@ -155,11 +159,8 @@ def parse_prefetch(prefetch):
             command and re.match(r"(.+)", tokens[1])
         )
         parsed_prefetch["file_size"] = _required(_value(read, "size", r"(\d+)\Z"))
-        # sha1 is optional (fixtures 132 and 136), but malformed if present
-        if "sha1" in read:
-            parsed_prefetch["file_sha1"] = _required(_value(read, "sha1", r"(\w+)\Z"))
-        else:
-            warnings.warn(SHA1_MISSING)
+        # sha1 is optional (fixtures 132 and 136)
+        _optional_hash(parsed_prefetch, read, "sha1", SHA1_MISSING)
         parsed_prefetch["download_url"] = _required(
             re.match(r"(.+)", read.get("url", ""))
         )
