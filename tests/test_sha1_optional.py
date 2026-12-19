@@ -123,7 +123,10 @@ def test_parse_statement_with_a_malformed_sha1_still_raises():
     "prefetch_type, expected",
     [
         ("statement", STATEMENT_SHA256),
-        ("block", "add prefetch item name=a.exe size=5 url=%s sha256=%s" % (URL, SHA256)),
+        (
+            "block",
+            "add prefetch item name=a.exe size=5 url=%s sha256=%s" % (URL, SHA256),
+        ),
     ],
 )
 def test_format_without_sha1_leaves_the_field_out(prefetch_type, expected):
@@ -246,3 +249,72 @@ def test_format_constants_kept_for_callers():
     assert FORMAT_PREFETCH_BLOCK_ITEM.format(**fields) == prefetch_from_dictionary(
         fields, "block"
     )
+
+
+# ---- a misspelled sha1 is not a missing one (review of PR #37) ----
+
+
+@pytest.mark.parametrize(
+    "lookalike",
+    [
+        "sh1:" + SHA1,
+        "sha:" + SHA1,
+        "SHA1;" + SHA1,
+        "sha1:",
+        "sha1=" + SHA1,
+        "hash:" + SHA1,
+        SHA1,
+    ],
+)
+def test_sha1_lookalike_in_a_statement_is_an_error(lookalike):
+    """a stray token that looks like a sha1 makes `sha1-missing` an error"""
+    line = "prefetch a.exe %s size:5 %s sha256:%s" % (lookalike, URL, SHA256)
+    result = check_prefetch(line)
+    assert result["valid"] is False
+    # a word right after the name is also read as part of the name
+    assert "sha1-missing" in _codes(result, "error")
+    assert set(_codes(result, "error")) <= {"sha1-missing", "name-invalid"}
+    assert lookalike in result["problems"][0]["message"]
+
+
+def test_sha1_lookalike_in_a_block_item_is_an_error():
+    """the same in a block item: `sha1:` is the statement spelling"""
+    line = "add prefetch item name=a.exe sha1:%s size=5 url=%s sha256=%s" % (
+        SHA1,
+        URL,
+        SHA256,
+    )
+    assert _codes(check_prefetch(line), "error") == ["sha1-missing"]
+
+
+@pytest.mark.parametrize("stray", ["extra", "x:y", "md5:" + "a" * 32])
+def test_other_stray_text_keeps_sha1_missing_info(stray):
+    """stray text that does not look like a sha1 leaves it as info"""
+    line = "prefetch a.exe size:5 %s sha256:%s %s" % (URL, SHA256, stray)
+    result = check_prefetch(line)
+    assert result["valid"] is True
+    assert "sha1-missing" in _codes(result, "info")
+
+
+def test_no_hash_message_names_every_hash():
+    """the error for a line with no hash says sha1 and sha512 would do too"""
+    message = check_prefetch(STATEMENT_NONE)["problems"][-1]["message"]
+    assert "no sha1 or sha512 to check the download" in message
+
+
+@pytest.mark.parametrize("key", ["file_sha1", "file_sha256", "file_sha512"])
+def test_dictionary_hash_none_is_missing(key):
+    """a hash set to None is missing in check_prefetch(), as in the formatter"""
+    dictionary = {
+        "file_name": "a.exe",
+        "file_size": "5",
+        "download_url": URL,
+        "file_sha1": SHA1,
+        "file_sha256": SHA256,
+        "file_sha512": SHA512,
+    }
+    dictionary[key] = None
+    result = check_prefetch(dictionary)
+    assert result["valid"] is True
+    assert not [code for code in _codes(result) if code.endswith("-not-hex")]
+    assert dictionary[key] is None  # the input is not changed
