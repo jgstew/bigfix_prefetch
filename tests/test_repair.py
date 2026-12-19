@@ -225,13 +225,18 @@ def test_block_join_stops_at_name_and_url():
     [
         "prefetch a.exe sha1:%s size:5 https://e.com/My\tFile.exe" % SHA1,
         "prefetch a.exe sha1:%s size:5 https://e.com/My \tFile.exe" % SHA1,
+        "prefetch a.exe sha1:%s size:5 https://e.com/My\xa0File.exe" % SHA1,
+        "prefetch a.exe sha1:%s size:5 https://e.com/My\x0bFile.exe" % SHA1,
+        "prefetch a.exe sha1:%s size:5 https://e.com/My\r\nFile.exe" % SHA1,
+        "prefetch a.exe sha1:%s size:5 https://e.com/My \xa0File.exe" % SHA1,
         "add prefetch item name=a.exe size=5 url=https://e.com/My {x} sha256=%s"
         % SHA256,
         "add prefetch item name=a.exe size=5 url={x} File.exe sha256=%s" % SHA256,
     ],
 )
 def test_url_join_left_alone(line):
-    """a tab in the gap, or relevance substitution, means no change"""
+    """a tab, no-break space, vertical tab or line break in the gap, or a
+    relevance substitution, means no change"""
     assert repair_prefetch(line) is None
 
 
@@ -295,3 +300,24 @@ def test_main_prints_a_repair(capsys):
     """running the module prints an example repair"""
     prefetch_repair.main()
     assert "sha256" in capsys.readouterr().out
+
+
+def test_every_valid_line_in_the_other_tests_is_left_alone():
+    """no valid example line used elsewhere in the tests is changed"""
+    # pylint: disable=import-outside-toplevel
+    # pytest puts this folder on sys.path, so the other test modules import
+    import test_check
+    import test_field_case
+    import test_parse_and_format
+    import test_validate
+
+    from bigfix_prefetch.prefetch_validate import check_prefetch
+
+    lines = set()
+    for module in (test_check, test_field_case, test_parse_and_format, test_validate):
+        for value in vars(module).values():
+            if isinstance(value, str) and "prefetch" in value:
+                lines.add(value)
+    valid = [line for line in lines if check_prefetch(line, strict=True)["valid"]]
+    assert len(valid) > 5
+    assert [line for line in valid if repair_prefetch(line) is not None] == []

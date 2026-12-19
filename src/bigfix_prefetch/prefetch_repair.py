@@ -12,8 +12,14 @@ repair_prefetch() fixes two mistakes offline, with no download:
   syntax error that fails the whole action (fixture 146).
 - raw spaces in the URL: the tokens after the URL, up to the next token that
   is a field or looks like one (`word:` or `word=`), are joined to it with
-  %20 for each space. A tab in a gap, or a {relevance substitution}, means no
-  change.
+  %20 for each space. Any other whitespace in a gap (a tab, a no-break space,
+  a line break), or a {relevance substitution}, means no change. Words after
+  the URL that are not fields are taken to be part of it, as a raw space in a
+  URL is the usual cause of them.
+
+None means there was nothing this function can repair, not that the line is
+valid: check it with check_prefetch(). For example, a second typo of a field
+the first repair already supplied is left as it is.
 
 Nothing else changes: the whitespace, the case of the values and a trailing
 `// comment` are kept as written. Stray text next to the name can't be worked
@@ -86,7 +92,10 @@ def _url_edits(code, prefetch_type, tokens):
         return []
     start, end = tokens[first].start(), tokens[last].end()
     text = code[start:end]
-    if "{" in text or "}" in text or "\t" in text:
+    gaps = [code[tokens[i].end() : tokens[i + 1].start()] for i in range(first, last)]
+    # only plain spaces are joined: a tab, a no-break space or a line break in
+    # a gap, or a {relevance substitution}, is left for a person
+    if "{" in text or "}" in text or [gap for gap in gaps if gap.strip(" ")]:
         return []
     return [(start, end, text.replace(" ", "%20"))]
 
