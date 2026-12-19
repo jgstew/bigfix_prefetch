@@ -10,6 +10,7 @@ from . import (
     prefetch_from_file,
     prefetch_from_url,
     prefetch_parse,
+    prefetch_repair,
     prefetch_validate,
     prefetches_have_matching_hashes,
 )
@@ -17,4 +18,4 @@ from . import (
 # library: leave logging output to the application
 logging.getLogger(__name__).addHandler(logging.NullHandler())
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
