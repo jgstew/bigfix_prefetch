@@ -85,7 +85,7 @@ never reused:
 | `unparsable` | error | the line could not be parsed |
 | `size-missing` | error | there is no size |
 | `size-not-positive` | error | the size is not an integer greater than 0 |
-| `sha1-missing` | error in a statement, else info | there is no sha1; in a block item, sha256 is then required |
+| `sha1-missing` | info | there is no sha1; a sha256 is then required, unless there is a sha512 |
 | `sha1-bad-length` | error | sha1 is a string, but not 40 characters long |
 | `sha1-not-hex` | error | sha1 is not 40 hexadecimal characters (and not a wrong-length string) |
 | `sha256-missing` | info, or error when sha256 is required | there is no sha256 |

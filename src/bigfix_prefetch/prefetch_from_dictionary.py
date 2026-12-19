@@ -9,8 +9,7 @@ Related:
 - https://github.com/jgstew/generate_bes_from_template/blob/master/action_prefetch_from_template.py # pylint: disable=line-too-long
 """
 
-# from __future__ import absolute_import
-
+# kept for callers that used them; they need every field, including sha1
 FORMAT_PREFETCH_STATEMENT = "prefetch {file_name} \
 sha1:{file_sha1} \
 size:{file_size} \
@@ -20,47 +19,51 @@ sha1={file_sha1} \
 size={file_size} \
 url={download_url}"
 
+# the fields in the order they are written; sha1 is left out when missing
+# (#23), and sha256 and sha512, when present, come after the url, in that order
+STATEMENT_FIELDS = (
+    ("file_sha1", "sha1:"),
+    ("file_size", "size:"),
+    ("download_url", ""),
+    ("file_sha256", "sha256:"),
+    ("file_sha512", "sha512:"),
+)
+BLOCK_ITEM_FIELDS = (
+    ("file_sha1", "sha1="),
+    ("file_size", "size="),
+    ("download_url", "url="),
+    ("file_sha256", "sha256="),
+    ("file_sha512", "sha512="),
+)
+REQUIRED_KEYS = ("file_name", "file_size", "download_url")
+
 
 def prefetch_from_dictionary(prefetch_dictionary, prefetch_type=None):
-    """Turn Python Dictionary into BigFix Prefetch String"""
-    prefetch_output = ""
+    """Turn Python Dictionary into BigFix Prefetch String
+
+    file_name, file_size and download_url are required (KeyError if one is
+    missing). file_sha1, file_sha256 and file_sha512 are each written only
+    when present and not None.
+    """
     if not prefetch_type:
-        if "prefetch_type" in prefetch_dictionary:
-            prefetch_type = prefetch_dictionary["prefetch_type"]
-        else:
-            # default to 'statement' if no other type given
-            prefetch_type = "statement"
+        # default to 'statement' if no other type given
+        prefetch_type = prefetch_dictionary.get("prefetch_type", "statement")
+    for key in REQUIRED_KEYS:
+        if prefetch_dictionary.get(key) is None:
+            raise KeyError(key)
 
     # prefetch_type must be either `block` or `statement`
-    # print(prefetch_type)
-
     if prefetch_type == "block":
-        # print(FORMAT_PREFETCH_BLOCK_ITEM)
-        prefetch_output = FORMAT_PREFETCH_BLOCK_ITEM.format(
-            file_name=prefetch_dictionary["file_name"],
-            file_sha1=prefetch_dictionary["file_sha1"],
-            file_size=prefetch_dictionary["file_size"],
-            download_url=prefetch_dictionary["download_url"],
-        )
-        if "file_sha256" in prefetch_dictionary:
-            prefetch_output += " sha256=" + prefetch_dictionary["file_sha256"]
-        if "file_sha512" in prefetch_dictionary:
-            prefetch_output += " sha512=" + prefetch_dictionary["file_sha512"]
+        parts = ["add prefetch item name=" + str(prefetch_dictionary["file_name"])]
+        fields = BLOCK_ITEM_FIELDS
     else:
-        # print(FORMAT_PREFETCH_STATEMENT)
-        prefetch_output = FORMAT_PREFETCH_STATEMENT.format(
-            file_name=prefetch_dictionary["file_name"],
-            file_sha1=prefetch_dictionary["file_sha1"],
-            file_size=prefetch_dictionary["file_size"],
-            download_url=prefetch_dictionary["download_url"],
-        )
-        if "file_sha256" in prefetch_dictionary:
-            prefetch_output += " sha256:" + prefetch_dictionary["file_sha256"]
-        if "file_sha512" in prefetch_dictionary:
-            prefetch_output += " sha512:" + prefetch_dictionary["file_sha512"]
-
-    # sha256 and sha512, when present, come after the url, in that order
-    return prefetch_output
+        parts = ["prefetch " + str(prefetch_dictionary["file_name"])]
+        fields = STATEMENT_FIELDS
+    for key, prefix in fields:
+        value = prefetch_dictionary.get(key)
+        if value is not None:
+            parts.append(prefix + str(value))
+    return " ".join(parts)
 
 
 def main():

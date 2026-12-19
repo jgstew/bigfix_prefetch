@@ -125,6 +125,7 @@ def _optional_hash(parsed_prefetch, read, field, missing_warning=None):
         warnings.warn(missing_warning)
 
 
+SHA1_MISSING = "prefetch is missing sha1 which is unusual, but valid"
 SHA256_MISSING = "sha256 is missing which is valid unless enhanced security is enforced"
 
 
@@ -134,8 +135,11 @@ def parse_prefetch(prefetch):
     The fields are read from the same tokens stray_tokens() sees: field names
     in any case (lowercase is the convention, see check_prefetch()), the last
     copy of a repeated field, and nothing after a trailing `// comment`. A
-    line without a size field is not parsed into fields. A line that is
-    missing a required part raises AttributeError.
+    line without a size field is not parsed into fields. sha1, sha256 and
+    sha512 are each optional, with a warning for a missing sha1 or sha256;
+    check_prefetch() decides whether the hashes a line has are enough. A line
+    that is missing a required part, or has a malformed one, raises
+    AttributeError.
     """
     parsed_prefetch = {}
     parsed_prefetch["raw_prefetch"] = prefetch
@@ -151,7 +155,11 @@ def parse_prefetch(prefetch):
             command and re.match(r"(.+)", tokens[1])
         )
         parsed_prefetch["file_size"] = _required(_value(read, "size", r"(\d+)\Z"))
-        parsed_prefetch["file_sha1"] = _required(_value(read, "sha1", r"(\w+)\Z"))
+        # sha1 is optional (fixtures 132 and 136), but malformed if present
+        if "sha1" in read:
+            parsed_prefetch["file_sha1"] = _required(_value(read, "sha1", r"(\w+)\Z"))
+        else:
+            warnings.warn(SHA1_MISSING)
         parsed_prefetch["download_url"] = _required(
             re.match(r"(.+)", read.get("url", ""))
         )
@@ -162,13 +170,8 @@ def parse_prefetch(prefetch):
     else:
         parsed_prefetch["file_name"] = _required(_value(read, "name", r"(.+)"))
         parsed_prefetch["file_size"] = _required(_value(read, "size", r"(\d+)"))
-        # NOTE: sha1 is NOT required for prefetch blocks, but always expected
-        _optional_hash(
-            parsed_prefetch,
-            read,
-            "sha1",
-            "prefetch block is missing sha1 which is unusual, but technically valid",
-        )
+        # NOTE: sha1 is NOT required, but always expected
+        _optional_hash(parsed_prefetch, read, "sha1", SHA1_MISSING)
         parsed_prefetch["download_url"] = _required(_value(read, "url", r"(.*://.*)"))
         _optional_hash(parsed_prefetch, read, "sha256", SHA256_MISSING)
         _optional_hash(parsed_prefetch, read, "sha512")
