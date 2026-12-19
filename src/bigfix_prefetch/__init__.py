@@ -6,6 +6,7 @@ import logging
 
 from . import (
     prefetch,
+    prefetch_find,
     prefetch_from_dictionary,
     prefetch_from_file,
     prefetch_from_url,
@@ -18,4 +19,4 @@ from . import (
 # library: leave logging output to the application
 logging.getLogger(__name__).addHandler(logging.NullHandler())
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"

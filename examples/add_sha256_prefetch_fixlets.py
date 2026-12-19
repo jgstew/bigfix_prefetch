@@ -4,52 +4,41 @@ This example is how to update a prefetch to add sha256 hashes to a prefetch.
 This WILL cause the file to be downloaded over the internet in the prefetch, though the file will not be saved to disk by default.
 """
 
-import re
-
 # pylint: disable=import-error
 import besapi
 
-# NOTE: this example requires bigfix_prefetch 1.1.5+
+# NOTE: this example requires bigfix_prefetch 2.5.0+
 import bigfix_prefetch
+
+
+def add_sha256(prefetch):
+    """the prefetch with a sha256 added, or None to leave it as it is"""
+    # pylint: disable=broad-exception-caught
+    # catching broad exception on purpose in case of parsing or download error
+    try:
+        return bigfix_prefetch.prefetch.add_sha256_prefetch(prefetch)
+    except Exception as err:
+        print(f"ERROR with prefetch: {prefetch}")
+        print(err)
+        return None
 
 
 def update_fixlet_prefetch(file_path):
     """update fixlet files"""
     print("update_fixlet_prefetch(file_path)")
 
-    file_contents = ""
-
-    # read file contents
-    with open(file_path, "r", encoding="utf-8") as file:
-        # Reading from a file
+    # newline="" keeps the file's own line endings
+    with open(file_path, "r", encoding="utf-8", newline="") as file:
         file_contents = file.read()
-        # print(file_contents)
 
-        # extract prefetch statement (or block?)
-        prefetches = re.findall(".*prefetch.*$", file_contents, re.MULTILINE)
-        for prefetch in prefetches:
-            prefetch = prefetch.strip()
-            # print(bigfix_prefetch.prefetch_parse.parse_prefetch(prefetch))
+    # only real prefetch statements and block items change, by line number:
+    # not comments, createfile bodies, nohash or dynamic {relevance} items
+    file_contents = bigfix_prefetch.prefetch_find.rewrite_prefetches(
+        file_contents, add_sha256
+    )
 
-            # update prefetch
-            # pylint: disable=broad-exception-caught
-            # catching broad exception on purpose in case of parsing error
-            try:
-                updated_prefetch = bigfix_prefetch.prefetch.add_sha256_prefetch(
-                    prefetch
-                )
-            except BaseException as err:
-                print(f"ERROR with prefetch: {prefetch}")
-                print(err)
-                continue
-
-            file_contents = file_contents.replace(prefetch, updated_prefetch)
-
-            # print(file_contents)
-
-    # write updated file contents back
-    with open(file_path, "w", encoding="utf-8") as file:
-        file.writelines(file_contents)
+    with open(file_path, "w", encoding="utf-8", newline="") as file:
+        file.write(file_contents)
 
     # validate changed bes file with validate-bex-xml module before upload
     # consider writing updated fixlets back to root server
