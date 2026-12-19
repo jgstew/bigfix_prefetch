@@ -25,11 +25,15 @@ Both return a dictionary:
      "applied": [the fixes made, in order: "https", "sha256", "sha512"],
      "reasons": {fix: why it was not made}}
 
+The check is only as strong as the hashes the line already has: on a line
+with only a sha1, the upgrade and any added hash rest on that sha1.
+
 Only the URL scheme and the added hashes change: the name, the spelling, the
 other fields, the whitespace and a trailing `// comment` are kept as written.
 A prefetch that is not a candidate (a {relevance substitution}, a nohash
-item, no literal size, no hash to check the download against, or a line that
-does not parse) is returned unchanged with a reason, and nothing is
+item, no literal size, no hash to check the download against, a URL that is
+not http or https, text the syntax does not define, or a line that does not
+parse) is returned unchanged with a reason, and nothing is
 downloaded.
 """
 
@@ -38,11 +42,13 @@ from __future__ import absolute_import
 import re
 import warnings
 from hashlib import sha1, sha256, sha512
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from . import prefetch_from_url
 from .prefetch_parse import (
+    BLOCK_PREFIX_RE,
     NOHASH_PREFIX_RE,
     TOKEN_RE,
     field_name,
@@ -50,6 +56,7 @@ from .prefetch_parse import (
     split_line,
     strip_comment,
 )
+from .prefetch_validate import stray_tokens
 
 HASHES = (("sha1", sha1), ("sha256", sha256), ("sha512", sha512))
 HTTP_RE = re.compile(r"http://", re.IGNORECASE)
@@ -86,14 +93,24 @@ def _candidate(prefetch):  # pylint: disable=too-many-return-statements
         return None, "has no size"
     if not [name for name, _ in HASHES if "file_" + name in parsed]:
         return None, "has no hash to check the download against"
+    if not re.match(r"https?://", parsed["download_url"], re.IGNORECASE):
+        return None, "the URL is not http:// or https://"
+    if stray_tokens(prefetch):
+        # e.g. an empty `sha256:`: the hash the line shows may not be the one
+        # that was checked, and an added hash could repeat a field
+        return None, "has text its syntax does not define"
     return parsed, None
 
 
 def _url_span(code):
     """(start, end) of the URL token the client reads, in the code part of a
     line (the same token parse_prefetch() reads)"""
-    prefetch_type, _ = split_line(code)
-    tokens = list(TOKEN_RE.finditer(code))
+    prefix = BLOCK_PREFIX_RE.match(code)
+    if prefix:
+        prefetch_type, tokens = "block", list(TOKEN_RE.finditer(code, prefix.end()))
+    else:
+        # after the command and the name, as split_line() reads a statement
+        prefetch_type, tokens = "statement", list(TOKEN_RE.finditer(code))[2:]
     urls = [t for t in tokens if field_name(t.group(), prefetch_type) == "url"]
     # a statement's first URL is read (after the command and name); a block
     # item's last url=
@@ -150,7 +167,9 @@ def _head(url, size, context, timeout):
     HEAD request, so the GET must check it"""
     try:
         response = _open(url, "HEAD", context, timeout)
-    except HTTPError:
+    except HTTPError as err:
+        if err.fp is not None:  # close() fails on an error with no body
+            err.close()
         return False
     try:
         _check_length(response, size, url)
@@ -203,7 +222,9 @@ def _why(err):
     return str(err)
 
 
-DOWNLOAD_ERRORS = (NotVerifiedError, URLError, OSError, ValueError)
+# OSError covers connection, timeout and TLS errors; HTTPException a reply
+# http.client cannot read (a bad status line, an incomplete body)
+DOWNLOAD_ERRORS = (NotVerifiedError, URLError, OSError, ValueError, HTTPException)
 
 
 def upgrade_prefetch_to_https(
@@ -252,7 +273,7 @@ def add_hashes_and_https(
     if context is None:
         context = prefetch_from_url.ssl_context()
 
-    reasons = {}
+    reasons = dict((name, "already present") for name in wanted if name not in missing)
     digests = None
     line = prefetch
     applied = []
@@ -277,9 +298,6 @@ def add_hashes_and_https(
     if missing:
         line = _with_hashes(line, [(name, digests[name]) for name in missing])
         applied.extend(missing)
-    for name in wanted:
-        if name not in missing:
-            reasons[name] = "already present"
     return _result(line, applied, reasons)
 
 

@@ -11,7 +11,9 @@ see that no request was made at all.
 # `== []` shows the expected result)
 
 import hashlib
+import http.client
 import io
+import ssl
 from email.message import Message
 from urllib.error import HTTPError, URLError
 
@@ -266,13 +268,15 @@ def test_upgrade_uses_a_verifying_context_by_default(monkeypatch):
     assert context.check_hostname is True and timeout == 7
 
 
-def test_upgrade_block_with_repeated_url_changes_the_last(web):
-    """a block item's last url= is the one the client reads"""
+def test_upgrade_block_with_repeated_url_is_not_a_candidate(web):
+    """a repeated url= leaves an earlier copy as stray text, so the line is
+    left for a person"""
     line = BLOCK.replace("url=", "url=http://old.com/x url=")
     web.serve(HTTPS)
     result = upgrade_prefetch_to_https(line)
-    assert result["prefetch"] == line.replace("url=" + HTTP, "url=" + HTTPS)
-    assert "url=http://old.com/x" in result["prefetch"]
+    assert result["prefetch"] == line
+    assert "syntax does not define" in result["reasons"]["https"]
+    assert web.requests == []
 
 
 # ---- add_hashes_and_https() ----
@@ -392,3 +396,96 @@ def test_a_given_context_is_used(monkeypatch):
     upgrade_prefetch_to_https(STATEMENT, context=context)
     add_hashes_and_https(NO_SHA256, context=context)
     assert seen and all(used is context for used in seen)
+
+
+# ---- review of PR #40 ----
+
+
+def test_a_name_with_a_url_is_not_rewritten(web):
+    """the URL the client reads changes, not a name that contains ://"""
+    line = "prefetch http://x/name sha1:%s size:%d %s" % (SHA1, SIZE, HTTP)
+    web.serve(HTTPS)
+    result = upgrade_prefetch_to_https(line)
+    assert result["prefetch"] == "prefetch http://x/name sha1:%s size:%d %s" % (
+        SHA1,
+        SIZE,
+        HTTPS,
+    )
+    assert result["applied"] == ["https"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http.client.BadStatusLine("GARBAGE"),
+        http.client.IncompleteRead(b"x", 5),
+        http.client.LineTooLong("header line"),
+        http.client.HTTPException("got more than 100 headers"),
+    ],
+)
+def test_an_unreadable_reply_is_a_reason(monkeypatch, error):
+    """an http.client error is a reason, not an exception for the caller"""
+
+    def opener(request, context=None, timeout=None):
+        raise error
+
+    monkeypatch.setattr(prefetch_from_url, "open_url", opener)
+    result = add_hashes_and_https(NO_SHA256)
+    assert result["prefetch"] == NO_SHA256
+    assert set(result["reasons"]) == {"https", "sha256", "sha512"}
+
+
+def test_reasons_complete_when_the_fallback_fails(web):
+    """a hash already present is reported even when both routes fail"""
+    web.fail(HTTPS, 404)
+    web.fail(HTTP, 404)
+    result = add_hashes_and_https(STATEMENT)
+    assert result["reasons"]["sha256"] == "already present"
+    assert set(result["reasons"]) == {"https", "sha256", "sha512"}
+
+
+def test_a_rejected_head_is_closed(web, monkeypatch):
+    """the HTTPError of a rejected HEAD is closed"""
+    closed = []
+
+    class Closing(HTTPError):  # pylint: disable=too-many-ancestors
+        """an HTTPError that records close()"""
+
+        def close(self):
+            closed.append(True)
+
+    def opener(request, context=None, timeout=None):
+        if request.get_method() == "HEAD":
+            raise Closing(HTTPS, 405, "no", Message(), io.BytesIO(b""))
+        return web(request)
+
+    web.serve(HTTPS)
+    monkeypatch.setattr(prefetch_from_url, "open_url", opener)
+    result = upgrade_prefetch_to_https(STATEMENT)
+    assert result["applied"] == ["https"] and closed == [True]
+
+
+@pytest.mark.parametrize(
+    "line, why",
+    [
+        (
+            "add prefetch item name=a.exe sha1=%s size=%d url=file:///etc/a"
+            % (SHA1, SIZE),
+            "not http:// or https://",
+        ),
+        (STATEMENT + " sha512:", "syntax does not define"),
+        (STATEMENT + " extra", "syntax does not define"),
+    ],
+)
+def test_more_lines_that_are_not_candidates(web, line, why):
+    """other schemes and stray text: no request"""
+    assert why in add_hashes_and_https(line)["reasons"]["https"]
+    assert web.requests == []
+
+
+def test_real_redirect_to_http_is_refused(https_server, test_cert):
+    """the real opener refuses an https -> http redirect, and it is a reason"""
+    context = ssl.create_default_context(cafile=test_cert[0])
+    url = https_server.redirect("/a.exe", "http://127.0.0.1:1/a.exe")
+    with pytest.raises(prefetch_https.DOWNLOAD_ERRORS):
+        prefetch_https._open(url, "GET", context, 5)  # pylint: disable=protected-access
