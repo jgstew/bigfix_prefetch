@@ -80,3 +80,10 @@ def test_good_hashes_unchanged(prefetch_type):
         parsed = parse_prefetch(_line(prefetch_type, SHA1))
     assert parsed["file_sha1"] == SHA1 and parsed["file_sha256"] == SHA256
     assert not _errors(_line(prefetch_type, SHA1))
+
+
+@pytest.mark.parametrize("prefetch_type", ["statement", "block"])
+def test_relevance_in_a_hash_is_not_checked(prefetch_type):
+    """a dynamic hash value like {parameter "h"} is not a format error"""
+    line = _line(prefetch_type, '{parameter "h"}')
+    assert not _errors(line)
