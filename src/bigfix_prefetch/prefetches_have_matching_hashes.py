@@ -102,7 +102,7 @@ def prefetches_have_matching_hashes(
         else:
             hash_comparison_pass["sha1"] = True
     else:
-        # file_sha1 is missing - valid only for prefetch blocks
+        # file_sha1 is missing: valid, if another hash is compared
         warnings.warn("Warning: at least one prefetch missing SHA1")
 
     # verify at least 1 hash has passed comparison

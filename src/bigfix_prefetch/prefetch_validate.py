@@ -5,8 +5,8 @@ This script takes a bigfix prefetch and validates it
 BigFix Prefetches:
     - Must have size
         - int or int(string) greater than 0
-    - Must have sha1 if prefetch statement, always expected (except-invalid-prefetch-statement)
-        - prefetch blocks do NOT require SHA1 (warn-optional-missing)
+    - Should have sha1, but neither spelling requires it (info if missing)
+        - without sha1, must have sha256 or sha512 so the download is checked
         - string of exactly 40 hexadecimal characters - case insensitive
     - Must have sha256 to work with enhanced security (warn-optional-missing)
         - string of exactly 64 hexadecimal characters - case insensitive
@@ -62,6 +62,12 @@ PREFETCH_FIELDS = prefetch_parse.PREFETCH_FIELDS
 # client gives "Prefetch command syntax error." for a statement's SIZE: or
 # SiZe:, but accepts every other field name in any case (#35). Any other
 # non-lowercase field name is only a warning, for breaking convention.
+HASH_KEYS = ("file_sha1", "file_sha256", "file_sha512")
+# `sha1:`/`sha1=` in the wrong spelling or with a bad value, a near miss such
+# as `sh1:` or `sha:`, or any field-shaped token with a 40 hex character value
+SHA1_LOOKALIKE_RE = re.compile(
+    r"(?:s?h?a?1?[:=]|sha1|\w+[:=][0-9a-f]{40}\Z|[0-9a-f]{40}\Z)", re.IGNORECASE
+)
 LOWERCASE_REQUIRED = {
     "statement": ("size",),
     "block": (),
@@ -299,34 +305,48 @@ def _size_problems(parsed):
     return []
 
 
-def _missing_hash_problems(parsed, sha256_required):
+def _sha1_lookalikes(line):
+    """stray tokens that look like a misspelled or misplaced sha1"""
+    if line is None:
+        return []
+    return [token for token in stray_tokens(line) if SHA1_LOOKALIKE_RE.match(token)]
+
+
+def _missing_hash_problems(parsed, sha256_required, line=None):
     """problems with missing hashes"""
     problems = []
+    only_hash = ""
     if "file_sha1" not in parsed:
-        if parsed.get("prefetch_type") == "statement":
-            # a prefetch statement must have sha1
+        # sha1 is optional in a statement (fixtures 132 and 136) and in a block
+        # item, but then another hash must check the download: sha256, or a
+        # sha512 on its own (fixture 136). A stray token that looks like a sha1
+        # is a typo, not a choice to leave sha1 out, so it is an error.
+        lookalikes = _sha1_lookalikes(line)
+        if lookalikes:
             problems.append(
                 _problem(
                     "sha1-missing",
                     "error",
-                    "ERROR: sha1 is mandatory in prefetch statement but missing",
+                    "ERROR: sha1 is missing, and this looks like a misspelled "
+                    "sha1: " + ", ".join(lookalikes),
                 )
             )
         else:
-            # a block may leave out sha1, but then sha256 is mandatory
             problems.append(
                 _problem(
                     "sha1-missing", "info", "Info: sha1 is missing, which is unusual"
                 )
             )
+        if "file_sha512" not in parsed:
             sha256_required = True
+            only_hash = ", and there is no sha1 or sha512 to check the download"
     if "file_sha256" not in parsed:
         if sha256_required:
             problems.append(
                 _problem(
                     "sha256-missing",
                     "error",
-                    "ERROR: sha256 is missing but required\n"
+                    "ERROR: sha256 is missing but required%s\n" % only_hash
                     + str(parsed["raw_prefetch"]),
                 )
             )
@@ -427,7 +447,12 @@ def check_prefetch(
         )
 
     if isinstance(prefetch, dict):
-        parsed = dict(prefetch)
+        # a hash set to None is missing, as prefetch_from_dictionary() treats it
+        parsed = dict(
+            (key, value)
+            for key, value in prefetch.items()
+            if value is not None or key not in HASH_KEYS
+        )
         parsed.setdefault("raw_prefetch", DICT_NOTE)
         line = None
     else:
@@ -457,7 +482,7 @@ def check_prefetch(
         )
     problems.extend(_hash_format_problems(parsed))
     problems.extend(_size_problems(parsed))
-    problems.extend(_missing_hash_problems(parsed, sha256_required))
+    problems.extend(_missing_hash_problems(parsed, sha256_required, line))
     problems.extend(_sha512_missing_problems(parsed, sha512_required))
     if line is None:
         if "file_name" in parsed:

@@ -137,13 +137,13 @@ def test_code_size_not_positive_from_string():
     assert _codes(result, "error") == ["size-not-positive"]
 
 
-def test_code_sha1_missing_statement_is_error():
-    """a statement without sha1: `sha1-missing`, error"""
+def test_code_sha1_missing_statement_is_info():
+    """a statement without sha1 but with sha256: `sha1-missing`, info (#23)"""
     prefetch = dict(DICT, prefetch_type="statement")
     del prefetch["file_sha1"]
     result = check_prefetch(prefetch)
-    assert result["valid"] is False
-    assert _only(result, "sha1-missing")["severity"] == "error"
+    assert result["valid"] is True
+    assert _only(result, "sha1-missing")["severity"] == "info"
 
 
 def test_code_sha1_missing_block_is_info_and_requires_sha256():
@@ -194,7 +194,6 @@ def test_code_sha256_missing(prefetch):
         ("file_sha256", SHA256[:39], "sha256-bad-length"),
         ("file_sha256", SHA256 + "QQ", "sha256-bad-length"),
         ("file_sha256", "g" * 64, "sha256-not-hex"),
-        ("file_sha256", None, "sha256-not-hex"),
     ],
 )
 def test_code_hash_format(hash_key, value, code):
