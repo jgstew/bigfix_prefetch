@@ -216,7 +216,12 @@ def test_upgrade_needs_every_hash_to_match(web, line):
         ("add nohash prefetch item name=a.exe url=" + HTTP, "nohash"),
         ("prefetch a.exe sha1:%s %s" % (SHA1, HTTP), "no size"),
         ("prefetch a.exe size:5 " + HTTP, "no hash"),
-        ("prefetch a.exe sha1:%s! size:5 %s" % (SHA1, HTTP), "could not be parsed"),
+        ("prefetch a.exe sha1:%s size:5x %s" % (SHA1, HTTP), "could not be parsed"),
+        ("prefetch a.exe sha1:%s! size:5 %s" % (SHA1, HTTP), "malformed sha1"),
+        (
+            "prefetch a.exe sha1:%s size:5 %s sha256:x" % (SHA1, HTTP),
+            "malformed sha256",
+        ),
         ("", "not a prefetch"),
         (None, "not a prefetch"),
     ],

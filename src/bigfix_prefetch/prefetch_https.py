@@ -56,9 +56,10 @@ from .prefetch_parse import (
     split_line,
     strip_comment,
 )
-from .prefetch_validate import stray_tokens
+from .prefetch_validate import is_hex_hash, stray_tokens
 
 HASHES = (("sha1", sha1), ("sha256", sha256), ("sha512", sha512))
+HASH_LENGTHS = {"sha1": 40, "sha256": 64, "sha512": 128}
 HTTP_RE = re.compile(r"http://", re.IGNORECASE)
 
 
@@ -91,8 +92,12 @@ def _candidate(prefetch):  # pylint: disable=too-many-return-statements
         return None, "could not be parsed"
     if "file_size" not in parsed:
         return None, "has no size"
-    if not [name for name, _ in HASHES if "file_" + name in parsed]:
+    present = [name for name, _ in HASHES if "file_" + name in parsed]
+    if not present:
         return None, "has no hash to check the download against"
+    for name in present:
+        if not is_hex_hash(parsed["file_" + name], HASH_LENGTHS[name]):
+            return None, "has a malformed " + name
     if not re.match(r"https?://", parsed["download_url"], re.IGNORECASE):
         return None, "the URL is not http:// or https://"
     if stray_tokens(prefetch):

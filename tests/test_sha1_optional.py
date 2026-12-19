@@ -108,12 +108,12 @@ def test_parse_statement_with_sha1_unchanged(line):
     assert not [m for m in messages if "sha1" in m]
 
 
-def test_parse_statement_with_a_malformed_sha1_still_raises():
-    """a sha1 that is there but malformed is still unparsable"""
+def test_parse_statement_with_a_malformed_sha1_is_an_error():
+    """a sha1 that is there but malformed is read as written and is an error
+    with its format code (see test_malformed_hash.py)"""
     line = "prefetch a.exe sha1:%s! size:5 %s sha256:%s" % (SHA1, URL, SHA256)
-    with pytest.raises(AttributeError):
-        parse_prefetch(line)
-    assert _codes(check_prefetch(line)) == ["unparsable"]
+    assert _parse(line)[0]["file_sha1"] == SHA1 + "!"
+    assert _codes(check_prefetch(line), "error") == ["sha1-bad-length"]
 
 
 # ---- prefetch_from_dictionary() ----
