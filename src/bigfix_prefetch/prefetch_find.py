@@ -23,7 +23,7 @@ from __future__ import absolute_import
 
 import re
 
-from .prefetch_parse import BLOCK_PREFIX_RE, NOHASH_PREFIX_RE
+from .prefetch_parse import BLOCK_PREFIX_RE, NOHASH_PREFIX_RE, strip_comment
 
 NEWLINE_RE = re.compile(r"(\r\n|\r|\n)")
 STATEMENT_RE = re.compile(r"\s*prefetch\s+\S", re.IGNORECASE)
@@ -41,8 +41,14 @@ def _split(text):
     return parts[0::2], parts[1::2]
 
 
+def _start(line):
+    """where a line's text starts, after a byte order mark and whitespace"""
+    return len(line) - len(line.lstrip("\ufeff \t\f\v"))
+
+
 def _kind(line):
     """the kind of prefetch a line is, or None"""
+    line = line[_start(line) :]
     if NOHASH_PREFIX_RE.match(line):
         return "nohash"
     if BLOCK_PREFIX_RE.match(line):
@@ -51,14 +57,27 @@ def _kind(line):
         kind = "statement"
     else:
         return None
-    return "dynamic" if "{" in line else kind
+    # a { in a trailing // comment is not a relevance substitution
+    return "dynamic" if "{" in strip_comment(line) else kind
 
 
 def find_prefetches(actionscript):
     """[(line number, line, kind)] for each prefetch line in the text.
 
-    Line numbers start at 1 and count LF, CRLF and lone CR line endings. The
-    line is returned as written, without its line ending. kind is
+    Line numbers start at 1 and count LF, CRLF and lone CR line endings only,
+    unlike str.splitlines(), which also splits at form feeds and other
+    Unicode line breaks. The line is returned as written, without its line
+    ending, and a byte order mark before the first line is skipped when
+    matching.
+
+    The text must be ActionScript, not BES XML: in an exported .bes file the
+    first and last lines of each script share a line with the XML tags, so
+    take the text of each <ActionScript> element first (see
+    examples/add_sha256_prefetch_fixlets.py).
+
+    A createfile body ends at the first line equal to the marker once
+    stripped, as the issue specified; fixtures 187-189 check this against a
+    client. kind is
     "statement", "block" (an `add prefetch item`), "nohash" (an `add nohash
     prefetch item`) or "dynamic" (a statement or block item with a {relevance
     substitution}).
@@ -70,9 +89,9 @@ def find_prefetches(actionscript):
             # inside a createfile body, up to and including its marker line
             marker = None if line.strip() == marker else marker
             continue
-        if COMMENT_RE.match(line):
+        if COMMENT_RE.match(line[_start(line) :]):
             continue
-        createfile = CREATEFILE_RE.match(line)
+        createfile = CREATEFILE_RE.match(line[_start(line) :])
         if createfile:
             marker = createfile.group(1)
             continue
@@ -100,16 +119,20 @@ def rewrite_prefetches(actionscript, fix, kinds=("statement", "block")):
 
     fix gets the line without its leading whitespace and returns the new line,
     or None to keep it. The leading whitespace, the other lines and every line
-    ending are kept as written. An exception from fix is not caught.
+    ending are kept as written. An exception from fix is not caught, and a
+    fix that returns more than one line raises ValueError.
     """
     lines, endings = _split(actionscript)
     for number, line, kind in find_prefetches(actionscript):
         if kind not in kinds:
             continue
-        body = line.lstrip()
-        fixed = fix(body)
-        if fixed is not None:
-            lines[number - 1] = line[: len(line) - len(body)] + fixed
+        start = _start(line)
+        fixed = fix(line[start:])
+        if fixed is None:
+            continue
+        if NEWLINE_RE.search(fixed):
+            raise ValueError("a fix must return a single line: %r" % fixed)
+        lines[number - 1] = line[:start] + fixed
     endings.append("")
     return "".join(line + ending for line, ending in zip(lines, endings))
 

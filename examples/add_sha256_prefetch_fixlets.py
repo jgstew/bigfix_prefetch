@@ -4,6 +4,9 @@ This example is how to update a prefetch to add sha256 hashes to a prefetch.
 This WILL cause the file to be downloaded over the internet in the prefetch, though the file will not be saved to disk by default.
 """
 
+import re
+from xml.sax.saxutils import escape, unescape
+
 # pylint: disable=import-error
 import besapi
 
@@ -23,6 +26,45 @@ def add_sha256(prefetch):
         return None
 
 
+ACTIONSCRIPT_RE = re.compile(
+    r"(<ActionScript\b[^>]*>)(.*?)(</ActionScript>)", re.DOTALL | re.IGNORECASE
+)
+CDATA_RE = re.compile(r"(\s*<!\[CDATA\[)(.*?)(\]\]>\s*)\Z", re.DOTALL)
+
+
+def rewrite_bes_actionscripts(bes_text, fix):
+    """apply fix to the prefetch lines of each <ActionScript> in BES XML text
+
+    Each script is rewritten on its own, so a script's first and last lines
+    are seen without the XML tags around them. In a CDATA section the text is
+    used as it is; otherwise each prefetch line is unescaped for fix and the
+    result escaped again, so the other lines keep their escaping byte for byte.
+    """
+
+    def escaped_fix(line):
+        fixed = fix(unescape(line))
+        return None if fixed is None else escape(fixed)
+
+    def one_script(match):
+        start, script, end = match.groups()
+        cdata = CDATA_RE.match(script)
+        if cdata:
+            opening, text, closing = cdata.groups()
+            new_text = bigfix_prefetch.prefetch_find.rewrite_prefetches(text, fix)
+            new_script = opening + new_text + closing
+            found = bigfix_prefetch.prefetch_find.find_prefetches(text)
+        else:
+            new_script = bigfix_prefetch.prefetch_find.rewrite_prefetches(
+                script, escaped_fix
+            )
+            found = bigfix_prefetch.prefetch_find.find_prefetches(unescape(script))
+        if bigfix_prefetch.prefetch_find.mixes_statements_and_block(found):
+            print("WARNING: an action has prefetch statements and a prefetch block")
+        return start + new_script + end
+
+    return ACTIONSCRIPT_RE.sub(one_script, bes_text)
+
+
 def update_fixlet_prefetch(file_path):
     """update fixlet files"""
     print("update_fixlet_prefetch(file_path)")
@@ -31,11 +73,10 @@ def update_fixlet_prefetch(file_path):
     with open(file_path, "r", encoding="utf-8", newline="") as file:
         file_contents = file.read()
 
-    # only real prefetch statements and block items change, by line number:
-    # not comments, createfile bodies, nohash or dynamic {relevance} items
-    file_contents = bigfix_prefetch.prefetch_find.rewrite_prefetches(
-        file_contents, add_sha256
-    )
+    # only real prefetch statements and block items in each <ActionScript>
+    # change, by line number: not comments, createfile bodies, nohash or
+    # dynamic {relevance} items
+    file_contents = rewrite_bes_actionscripts(file_contents, add_sha256)
 
     with open(file_path, "w", encoding="utf-8", newline="") as file:
         file.write(file_contents)

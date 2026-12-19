@@ -99,7 +99,7 @@ def test_case_insensitive_after_leading_whitespace(line):
         "add prefetch items name=a.exe",
         "begin prefetch block",
         "end prefetch block",
-        'action uses wow64 redirection {not prefetch}',
+        "action uses wow64 redirection {not prefetch}",
         "echo prefetch a.exe",
         "",
         "   ",
@@ -108,7 +108,7 @@ def test_case_insensitive_after_leading_whitespace(line):
 def test_not_prefetch_lines(line):
     """a line that only contains the word, or a block's begin and end, is not
     returned"""
-    assert find_prefetches(line) == []
+    assert not find_prefetches(line)
 
 
 def test_after_createfile_body_lines_are_found_again():
@@ -134,7 +134,7 @@ def test_createfile_command_in_any_case():
 
 def test_unclosed_createfile_hides_the_rest():
     """with no marker line, the rest of the text is file content"""
-    assert find_prefetches("createfile until END\n" + STATEMENT) == []
+    assert not find_prefetches("createfile until END\n" + STATEMENT)
 
 
 def test_createfile_until_without_marker_is_ignored():
@@ -255,3 +255,105 @@ def test_main_prints_the_sample(capsys):
     """running the module prints what it finds"""
     prefetch_find.main()
     assert "statement" in capsys.readouterr().out
+
+
+# ---- review of PR #39 ----
+
+
+def test_brace_in_a_trailing_comment_is_not_dynamic():
+    """a { after `//` is a comment, not a relevance substitution"""
+    assert _kinds(STATEMENT + " // {note}") == [(1, "statement")]
+
+
+def test_byte_order_mark_does_not_hide_the_first_line():
+    """a BOM before line 1 is skipped when matching, and kept when rewriting"""
+    text = "\ufeff" + STATEMENT + "\n\ufeff// " + STATEMENT
+    assert _kinds(text) == [(1, "statement")]
+    assert (
+        rewrite_prefetches(text, lambda line: "X") == "\ufeffX\n\ufeff// " + STATEMENT
+    )
+
+
+def test_rewrite_refuses_a_fix_that_adds_lines():
+    """a fix must return a single line"""
+    with pytest.raises(ValueError):
+        rewrite_prefetches(STATEMENT, lambda line: line + "\nmore")
+
+
+# ---- the example: BES XML around the ActionScript ----
+
+
+@pytest.fixture(name="example")
+def fixture_example(monkeypatch):
+    """examples/add_sha256_prefetch_fixlets.py, with a stand-in besapi"""
+    # pylint: disable=import-outside-toplevel
+    import importlib.util
+    import os
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "besapi", types.ModuleType("besapi"))
+    path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "examples",
+        "add_sha256_prefetch_fixlets.py",
+    )
+    spec = importlib.util.spec_from_file_location("example_fixlets", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+BES = (
+    '<BES>\r\n<Task>\r\n<DefaultAction ID="Action1">\r\n'
+    '<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">' + STATEMENT + "\r\n"
+    "createfile until END\r\n" + STATEMENT + "\r\nEND</ActionScript>\r\n"
+    "</DefaultAction>\r\n"
+    '<Action ID="Action2"><ActionScript MIMEType="x"><![CDATA[// '
+    + STATEMENT
+    + "\r\n"
+    + "  "
+    + STATEMENT
+    + " // a&b\r\n]]></ActionScript></Action>\r\n"
+    '<Action ID="Action3"><ActionScript>prefetch b.exe sha1:0 size:1 http://e.com/b?x=1&amp;y=2</ActionScript></Action>\r\n'
+    "</Task>\r\n</BES>\r\n"
+)
+
+
+def test_example_rewrites_inside_each_actionscript(example):
+    """first and last script lines are found, createfile bodies and comments
+    are skipped, CDATA is used as is and escaped text is unescaped for the fix"""
+    seen = []
+
+    def fix(line):
+        seen.append(line)
+        return line + " sha256:X&Y"
+
+    result = example.rewrite_bes_actionscripts(BES, fix)
+    assert seen == [
+        STATEMENT,
+        STATEMENT + " // a&b",
+        "prefetch b.exe sha1:0 size:1 http://e.com/b?x=1&y=2",
+    ]
+    assert result == (
+        BES.replace(
+            '">' + STATEMENT + "\r\n", '">' + STATEMENT + " sha256:X&amp;Y\r\n", 1
+        )
+        .replace(
+            "  " + STATEMENT + " // a&b", "  " + STATEMENT + " // a&b sha256:X&Y", 1
+        )
+        .replace("y=2</Action", "y=2 sha256:X&amp;Y</Action", 1)
+    )
+
+
+def test_example_warns_on_a_mixed_action(example, capsys):
+    """an action with statements and block items gets a warning"""
+    bes = (
+        "<ActionScript>%s\nbegin prefetch block\n%s\nend prefetch block</ActionScript>"
+        % (
+            STATEMENT,
+            ITEM,
+        )
+    )
+    example.rewrite_bes_actionscripts(bes, lambda line: None)
+    assert "WARNING" in capsys.readouterr().out
