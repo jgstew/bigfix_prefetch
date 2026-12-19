@@ -161,6 +161,29 @@ is not a string (in a dictionary) is rejected. A name with a `{relevance substit
 In a line, a name that a space split (`prefetch my file.exe ...`) is checked
 as written, so it fails.
 
+## Repairing a prefetch
+
+`repair_prefetch(line)` fixes the two mistakes that can only mean one thing,
+offline and without warnings, and returns the repaired line, or `None` if
+there is nothing to repair:
+
+- **A hash field name typo**, keyed on the length of its value: `sha2` or
+  `sha25` with 64 hex characters becomes `sha256`, and `sha5` or `sha51` with
+  128 becomes `sha512`, in any case. The separator must match the spelling
+  (`:` in a statement, `=` in a block item), and the line must not already
+  have that field. A BigFix 11.0.7.61 client rejects `sha2:` with a syntax
+  error that fails the whole action.
+- **Raw spaces in the URL.** The words after the URL, up to the next field or
+  field-shaped token (`word:` or `word=`), are joined to it with `%20` for
+  each space. A tab in a gap, or a `{relevance substitution}`, means no change.
+
+Everything else is kept byte for byte, including a trailing `// comment`.
+
+```python
+>>> repair_prefetch("add prefetch item name=a.exe size=5 url=https://e.com/My File.exe sha2=<64 hex>")
+'add prefetch item name=a.exe size=5 url=https://e.com/My%20File.exe sha256=<64 hex>'
+```
+
 ## Related:
 - https://github.com/jgstew/generate_bes_from_template
 
