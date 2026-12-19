@@ -184,6 +184,21 @@ Everything else is kept byte for byte, including a trailing `// comment`.
 'add prefetch item name=a.exe size=5 url=https://e.com/My%20File.exe sha256=<64 hex>'
 ```
 
+## Finding prefetch lines
+
+`find_prefetches(actionscript)` returns `(line number, line, kind)` for each
+real prefetch line, where kind is `statement`, `block`, `nohash` or `dynamic`
+(a line with a `{relevance substitution}`). It skips `//` comment lines, lines
+that only mention the word, and the body of `createfile until <MARKER>` up to
+the line equal to the marker. Commands match in any case. Line numbers count
+LF, CRLF and lone CR line endings.
+
+`rewrite_prefetches(actionscript, fix, kinds=("statement", "block"))` applies
+`fix` to those lines by line number, keeping the indent, the other lines and
+the line endings, so the same text in a comment or a `createfile` body is
+never changed. `mixes_statements_and_block(found)` is `True` when one action
+has both prefetch statements and block items, which the client rejects.
+
 ## Related:
 - https://github.com/jgstew/generate_bes_from_template
 
