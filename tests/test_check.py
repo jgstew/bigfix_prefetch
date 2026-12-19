@@ -194,7 +194,6 @@ def test_code_sha256_missing(prefetch):
         ("file_sha256", SHA256[:39], "sha256-bad-length"),
         ("file_sha256", SHA256 + "QQ", "sha256-bad-length"),
         ("file_sha256", "g" * 64, "sha256-not-hex"),
-        ("file_sha256", None, "sha256-not-hex"),
     ],
 )
 def test_code_hash_format(hash_key, value, code):

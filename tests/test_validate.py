@@ -318,7 +318,11 @@ REGRESSION = [
     (
         BLOCK_NO_HASHES,
         False,
-        [SHA1_INFO, "ERROR: sha256 is missing but required\n" + BLOCK_NO_HASHES],
+        [
+            SHA1_INFO,
+            "ERROR: sha256 is missing but required, and there is no sha1 or "
+            "sha512 to check the download\n" + BLOCK_NO_HASHES,
+        ],
     ),
     (NOHASH, False, ["ERROR: prefetch size is missing\n" + NOHASH]),
     (None, False, ["ERROR: prefetch is empty or invalid"]),
