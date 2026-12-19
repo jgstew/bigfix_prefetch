@@ -263,7 +263,9 @@ def _hash_format_problems(parsed):
         if hash_key not in parsed:
             continue
         value = parsed[hash_key]
-        if is_hex_hash(value, hash_length):
+        # a {relevance substitution} is only known when the client evaluates
+        # it (a dynamic prefetch), so it cannot be checked here
+        if is_hex_hash(value, hash_length) or (isinstance(value, str) and "{" in value):
             continue
         if isinstance(value, str) and len(value) != hash_length:
             code = hash_name + "-bad-length"
