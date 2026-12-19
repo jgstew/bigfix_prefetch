@@ -168,7 +168,9 @@ def _head(url, size, context, timeout):
     try:
         response = _open(url, "HEAD", context, timeout)
     except HTTPError as err:
-        if err.fp is not None:  # close() fails on an error with no body
+        # close() fails on an error with no body; newer Pythons give every
+        # HTTPError a body, so which way this goes depends on the version
+        if err.fp is not None:  # pragma: no branch
             err.close()
         return False
     try:
