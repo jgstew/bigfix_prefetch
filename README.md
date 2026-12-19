@@ -199,6 +199,30 @@ the line endings, so the same text in a comment or a `createfile` body is
 never changed. `mixes_statements_and_block(found)` is `True` when one action
 has both prefetch statements and block items, which the client rejects.
 
+## Upgrading a prefetch to https
+
+`upgrade_prefetch_to_https(line)` changes an `http://` URL to `https://` only
+when the https copy is provably the same file:
+
+1. a HEAD request's Content-Length, when given, must equal the prefetch's
+   size, before anything is downloaded (a server that rejects HEAD is asked
+   with a GET instead);
+2. one GET, with TLS verified, reads at most size + 1 bytes, and no redirect
+   may leave https;
+3. the size and every hash the prefetch has must match.
+
+`add_hashes_and_https(line, include_sha512=True)` does the same and also adds
+a missing sha256 and sha512 from that one download. If the https copy fails a
+check, it adds them over the original URL instead, still checked against the
+size and the hashes the line has.
+
+Both return `{"prefetch": line, "applied": [...], "reasons": {...}}`, where
+`applied` lists the fixes made (`https`, `sha256`, `sha512`) and `reasons`
+says why each other fix was not made. Only the scheme and the added hashes
+change. A line with a `{relevance substitution}`, a nohash item, a line with
+no size or no hash, or one that does not parse is returned unchanged without
+any download.
+
 ## Related:
 - https://github.com/jgstew/generate_bes_from_template
 
