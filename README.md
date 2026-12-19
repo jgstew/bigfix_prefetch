@@ -62,6 +62,7 @@ from bigfix_prefetch.prefetch_validate import check_prefetch, validate_prefetch
 
 validate_prefetch(line)  # True or False; the reasons are warned
 check_prefetch(line)     # {"valid": bool, "problems": [{"code", "severity", "message"}]}
+                         # severity is "error", "warning" or "info"
 ```
 
 Both take a prefetch line (statement or block item) or a parsed dictionary,
@@ -96,6 +97,7 @@ never reused:
 | `sha512-missing` | error, only when sha512 is required | there is no sha512 |
 | `sha512-bad-length` | error | sha512 is a string, but not 128 characters long |
 | `sha512-not-hex` | error | sha512 is not 128 hexadecimal characters (and not a wrong-length string) |
+| `field-name-case` | warning, or error for a statement's `size:` | a field name is not lowercase; see [Field name case](#field-name-case) |
 
 `validate_prefetch()` does not warn the info-only `nohash` and `stray-text`
 problems, so they add no warnings to lines that passed before.
@@ -112,6 +114,24 @@ second URL, is stray: the parser uses the first), a `// comment` after
 whitespace ends the line, and a
 `{relevance substitution}` counts as one token even with spaces in it. The
 allowed fields are in `PREFETCH_FIELDS`.
+
+### Field name case
+
+Field names are lowercase by convention. `parse_prefetch()` reads them in any
+case, and ignores a trailing `// comment` the same way `stray_tokens()` does.
+`check_prefetch()` reports each field name that is not lowercase as
+`field-name-case`:
+
+- **error** for a statement's `size:` (such as `SIZE:` or `SiZe:`): a BigFix
+  11.0.7.61 client rejects the whole line with "Prefetch command syntax error."
+- **warning** for every other field: the client accepts `SHA1:`, `SHA256:`,
+  `ShA256:`, `SHA512:` in a statement, and any case in a block item, but it
+  breaks convention. A warning does not make a prefetch invalid, and
+  `validate_prefetch()` warns it.
+
+The fields that must be lowercase are in `LOWERCASE_REQUIRED`. These results
+come from test actions on a real client; see
+[#35](https://github.com/jgstew/bigfix_prefetch/issues/35).
 
 ### File names
 

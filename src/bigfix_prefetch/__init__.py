@@ -17,4 +17,4 @@ from . import (
 # library: leave logging output to the application
 logging.getLogger(__name__).addHandler(logging.NullHandler())
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
