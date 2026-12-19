@@ -161,8 +161,8 @@ def test_dict_integer_size_accepted():
     assert validate_prefetch(dict(GOOD[0], file_size=167936)) is True
 
 
-def test_statement_dict_without_sha1_fails():
-    """a prefetch statement must have sha1"""
+def test_statement_dict_without_sha1_needs_another_hash():
+    """a prefetch statement may omit sha1 when it has a sha256 (#23)"""
     prefetch = {
         "prefetch_type": "statement",
         "file_name": "a.exe",
@@ -170,7 +170,10 @@ def test_statement_dict_without_sha1_fails():
         "file_sha256": SHA256,
         "download_url": URL,
     }
-    with pytest.warns(UserWarning, match="sha1 is mandatory"):
+    with pytest.warns(UserWarning, match="sha1 is missing"):
+        assert validate_prefetch(prefetch) is True
+    del prefetch["file_sha256"]
+    with pytest.warns(UserWarning, match="sha256 is missing but required"):
         assert validate_prefetch(prefetch) is False
 
 

@@ -5,8 +5,8 @@ This script takes a bigfix prefetch and validates it
 BigFix Prefetches:
     - Must have size
         - int or int(string) greater than 0
-    - Must have sha1 if prefetch statement, always expected (except-invalid-prefetch-statement)
-        - prefetch blocks do NOT require SHA1 (warn-optional-missing)
+    - Should have sha1, but neither spelling requires it (info if missing)
+        - without sha1, must have sha256 or sha512 so the download is checked
         - string of exactly 40 hexadecimal characters - case insensitive
     - Must have sha256 to work with enhanced security (warn-optional-missing)
         - string of exactly 64 hexadecimal characters - case insensitive
@@ -303,22 +303,13 @@ def _missing_hash_problems(parsed, sha256_required):
     """problems with missing hashes"""
     problems = []
     if "file_sha1" not in parsed:
-        if parsed.get("prefetch_type") == "statement":
-            # a prefetch statement must have sha1
-            problems.append(
-                _problem(
-                    "sha1-missing",
-                    "error",
-                    "ERROR: sha1 is mandatory in prefetch statement but missing",
-                )
-            )
-        else:
-            # a block may leave out sha1, but then sha256 is mandatory
-            problems.append(
-                _problem(
-                    "sha1-missing", "info", "Info: sha1 is missing, which is unusual"
-                )
-            )
+        # sha1 is optional in a statement (fixtures 132 and 136) and in a block
+        # item, but then another hash must check the download: sha256, or a
+        # sha512 on its own (fixture 136)
+        problems.append(
+            _problem("sha1-missing", "info", "Info: sha1 is missing, which is unusual")
+        )
+        if "file_sha512" not in parsed:
             sha256_required = True
     if "file_sha256" not in parsed:
         if sha256_required:
