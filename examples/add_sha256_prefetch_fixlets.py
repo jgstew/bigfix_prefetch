@@ -5,51 +5,81 @@ This WILL cause the file to be downloaded over the internet in the prefetch, tho
 """
 
 import re
+from xml.sax.saxutils import escape, unescape
 
 # pylint: disable=import-error
 import besapi
 
-# NOTE: this example requires bigfix_prefetch 1.1.5+
+# NOTE: this example requires bigfix_prefetch 2.5.0+
 import bigfix_prefetch
+
+
+def add_sha256(prefetch):
+    """the prefetch with a sha256 added, or None to leave it as it is"""
+    # pylint: disable=broad-exception-caught
+    # catching broad exception on purpose in case of parsing or download error
+    try:
+        return bigfix_prefetch.prefetch.add_sha256_prefetch(prefetch)
+    except Exception as err:
+        print(f"ERROR with prefetch: {prefetch}")
+        print(err)
+        return None
+
+
+ACTIONSCRIPT_RE = re.compile(
+    r"(<ActionScript\b[^>]*>)(.*?)(</ActionScript>)", re.DOTALL | re.IGNORECASE
+)
+CDATA_RE = re.compile(r"(\s*<!\[CDATA\[)(.*?)(\]\]>\s*)\Z", re.DOTALL)
+
+
+def rewrite_bes_actionscripts(bes_text, fix):
+    """apply fix to the prefetch lines of each <ActionScript> in BES XML text
+
+    Each script is rewritten on its own, so a script's first and last lines
+    are seen without the XML tags around them. In a CDATA section the text is
+    used as it is; otherwise each prefetch line is unescaped for fix and the
+    result escaped again, so the other lines keep their escaping byte for byte.
+    """
+
+    def escaped_fix(line):
+        fixed = fix(unescape(line))
+        return None if fixed is None else escape(fixed)
+
+    def one_script(match):
+        start, script, end = match.groups()
+        cdata = CDATA_RE.match(script)
+        if cdata:
+            opening, text, closing = cdata.groups()
+            new_text = bigfix_prefetch.prefetch_find.rewrite_prefetches(text, fix)
+            new_script = opening + new_text + closing
+            found = bigfix_prefetch.prefetch_find.find_prefetches(text)
+        else:
+            new_script = bigfix_prefetch.prefetch_find.rewrite_prefetches(
+                script, escaped_fix
+            )
+            found = bigfix_prefetch.prefetch_find.find_prefetches(unescape(script))
+        if bigfix_prefetch.prefetch_find.mixes_statements_and_block(found):
+            print("WARNING: an action has prefetch statements and a prefetch block")
+        return start + new_script + end
+
+    return ACTIONSCRIPT_RE.sub(one_script, bes_text)
 
 
 def update_fixlet_prefetch(file_path):
     """update fixlet files"""
     print("update_fixlet_prefetch(file_path)")
 
-    file_contents = ""
-
-    # read file contents
-    with open(file_path, "r", encoding="utf-8") as file:
-        # Reading from a file
+    # newline="" keeps the file's own line endings
+    with open(file_path, "r", encoding="utf-8", newline="") as file:
         file_contents = file.read()
-        # print(file_contents)
 
-        # extract prefetch statement (or block?)
-        prefetches = re.findall(".*prefetch.*$", file_contents, re.MULTILINE)
-        for prefetch in prefetches:
-            prefetch = prefetch.strip()
-            # print(bigfix_prefetch.prefetch_parse.parse_prefetch(prefetch))
+    # only real prefetch statements and block items in each <ActionScript>
+    # change, by line number: not comments, createfile bodies, nohash or
+    # dynamic {relevance} items
+    file_contents = rewrite_bes_actionscripts(file_contents, add_sha256)
 
-            # update prefetch
-            # pylint: disable=broad-exception-caught
-            # catching broad exception on purpose in case of parsing error
-            try:
-                updated_prefetch = bigfix_prefetch.prefetch.add_sha256_prefetch(
-                    prefetch
-                )
-            except BaseException as err:
-                print(f"ERROR with prefetch: {prefetch}")
-                print(err)
-                continue
-
-            file_contents = file_contents.replace(prefetch, updated_prefetch)
-
-            # print(file_contents)
-
-    # write updated file contents back
-    with open(file_path, "w", encoding="utf-8") as file:
-        file.writelines(file_contents)
+    with open(file_path, "w", encoding="utf-8", newline="") as file:
+        file.write(file_contents)
 
     # validate changed bes file with validate-bex-xml module before upload
     # consider writing updated fixlets back to root server
