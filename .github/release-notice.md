@@ -3,9 +3,10 @@
 These breaking changes are coming in a future release. This notice is
 repeated in every release until each one ships.
 
-- **Minimum Python becomes 3.11.** Python 3.9 and 3.10 are end of life.
-  The release before the change is the last one that installs on them;
-  pin that version to stay on it. (#43)
+- **Minimum Python becomes 3.11.5 or newer.** Python 3.9 and 3.10 are end
+  of life, and Python 3.11.0 to 3.11.4 won't be supported either. The
+  release before the change is the last one that installs on them; pin
+  that version to stay on it. (#43)
 - **The repository is renamed `jgstew/bigfix_prefetch` →
   `jgstew/bigfix-prefetch`.** GitHub redirects the old URLs, including git
   remotes. The PyPI name `bigfix-prefetch` doesn't change (PyPI already
