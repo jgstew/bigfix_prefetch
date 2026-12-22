@@ -63,14 +63,23 @@ jobs:
 
       # gh is preinstalled on GitHub's runners; this replaces the archived
       # marvinpinto/action-automatic-releases (Node.js 12)
+      # While .github/release-notice.md exists (upcoming breaking changes,
+      # #44), its text starts every release's notes: GitHub prepends notes
+      # given with --generate-notes to the generated ones.
       - name: Create GitHub release
         if: steps.tagged.outputs.tagged == 1
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ steps.getversion.outputs.version }}
-        run: >-
-          gh release create "$TAG" dist/*.whl
-          --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+        run: |
+          notice=()
+          if [ -f .github/release-notice.md ]; then
+            notice=(--notes-file .github/release-notice.md)
+          fi
+          gh release create "$TAG" dist/*.whl \
+            --target "$GITHUB_SHA" --title "$TAG" --generate-notes \
+            "${notice[@]}"
 
       - name: Publish distribution to PyPI
         if: steps.tagged.outputs.tagged == 1
