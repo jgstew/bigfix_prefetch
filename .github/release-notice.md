@@ -12,7 +12,10 @@ repeated in every release until each one ships.
   treats `bigfix_prefetch` and `bigfix-prefetch` as the same name), and the
   import name stays `bigfix_prefetch`. (#20)
 - **The default branch is renamed `master` → `main`.** GitHub redirects
-  links to `master`. Update a local clone with:
+  web links to `master`, but not raw file URLs or git commands that name
+  `master`: update anything that fetches `master` by name (for example
+  `pip install git+https://github.com/jgstew/bigfix_prefetch@master` or a
+  raw.githubusercontent.com link). Update a local clone with:
 
   ```bash
   git branch -m master main

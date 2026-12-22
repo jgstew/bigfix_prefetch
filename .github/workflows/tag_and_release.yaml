@@ -64,8 +64,9 @@ jobs:
       # gh is preinstalled on GitHub's runners; this replaces the archived
       # marvinpinto/action-automatic-releases (Node.js 12)
       # While .github/release-notice.md exists (upcoming breaking changes,
-      # #44), its text starts every release's notes: GitHub prepends notes
-      # given with --generate-notes to the generated ones.
+      # #44), its text starts every release's notes: gh sends it as the body
+      # with generate_release_notes, and GitHub prepends the body to the
+      # generated notes. tests/test_release_notice.py runs this script.
       - name: Create GitHub release
         if: steps.tagged.outputs.tagged == 1
         shell: bash
