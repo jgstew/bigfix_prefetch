@@ -14,6 +14,9 @@ on:
       - "setup.cfg"
       - "requirements.txt"
       - ".github/workflows/tests.yaml"
+      # tests/test_release_notice.py checks these (#44)
+      - ".github/release-notice.md"
+      - ".github/workflows/tag_and_release.yaml"
   pull_request:
     paths:
       - "src/**.py"
@@ -22,6 +25,9 @@ on:
       - "setup.cfg"
       - "requirements.txt"
       - ".github/workflows/tests.yaml"
+      # tests/test_release_notice.py checks these (#44)
+      - ".github/release-notice.md"
+      - ".github/workflows/tag_and_release.yaml"
   workflow_dispatch:
 
 # a new push to a pull request cancels its older, still running tests
