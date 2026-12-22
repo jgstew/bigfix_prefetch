@@ -5,11 +5,14 @@ names each breaking change still to be delivered or just delivered
 A change PR (#43, #20) turns its "Upcoming" entry into a "Delivered in this
 release" entry; once that release ships, the entry is removed from the
 notice and from NOTICE_CHANGES below. The notice is deleted when
-NOTICE_CHANGES is empty, and then the workflow test is skipped.
+NOTICE_CHANGES is empty.
 """
 
 import os
 import re
+import shutil
+import subprocess
+import textwrap
 
 import pytest
 
@@ -35,9 +38,7 @@ NOTICE_CHANGES = {
     ],
 }
 
-needs_notice = pytest.mark.skipif(
-    not os.path.isfile(NOTICE), reason="no release notice: nothing pending"
-)
+BASH = shutil.which("bash")
 
 
 def read(path):
@@ -46,21 +47,81 @@ def read(path):
         return handle.read()
 
 
-@needs_notice
-def test_release_workflow_uses_notice():
-    """the step that creates the release passes the notice as its notes"""
+def release_script():
+    """the run: block of the "Create GitHub release" step, dedented"""
     workflow = read(WORKFLOW)
-    assert ".github/release-notice.md" in workflow
-    assert "--notes-file" in workflow
-    # the generated notes stay, below the notice
-    assert "--generate-notes" in workflow
+    match = re.search(
+        r"- name: Create GitHub release\n(?:.*\n)*?\s+run: \|\n((?:\s{10}.*\n|\n)+)",
+        workflow,
+    )
+    assert match, "no run: | block in the Create GitHub release step"
+    return textwrap.dedent(match.group(1))
 
 
-def test_release_workflow_works_without_notice():
-    """the notice is only passed when the file exists, so deleting it
-    once nothing is pending does not break releases"""
-    workflow = read(WORKFLOW)
-    assert re.search(r"\[ -f \.github/release-notice\.md \]", workflow)
+def run_release_step(tmp_path, with_notice):
+    """run the release step's script in tmp_path with a stub gh that
+    writes its arguments one per line, and return them"""
+    work = tmp_path / "work"
+    (work / "dist").mkdir(parents=True)
+    (work / "dist" / "x.whl").write_text("")
+    if with_notice:
+        (work / ".github").mkdir()
+        (work / ".github" / "release-notice.md").write_text("## notice\n")
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    args_file = tmp_path / "gh-args"
+    stub = stub_dir / "gh"
+    stub.write_text('#!/bin/sh\nprintf "%%s\\n" "$@" > "%s"\n' % args_file)
+    stub.chmod(0o755)
+    env = dict(os.environ)
+    env.update(
+        PATH=str(stub_dir) + os.pathsep + env.get("PATH", ""),
+        TAG="v9.9.9",
+        GITHUB_SHA="0123abc",
+        GH_TOKEN="<GH_TOKEN>",
+    )
+    # GitHub runs a shell: bash step as bash --noprofile --norc -eo pipefail
+    subprocess.run(
+        [BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", release_script()],
+        cwd=str(work),
+        env=env,
+        check=True,
+    )
+    return args_file.read_text().splitlines()
+
+
+GH_ARGS = [
+    "release",
+    "create",
+    "v9.9.9",
+    "dist/x.whl",
+    "--target",
+    "0123abc",
+    "--title",
+    "v9.9.9",
+    "--generate-notes",
+]
+
+# GitHub's ubuntu runner has bash; on Windows, bash may be WSL's, which
+# cannot run this stub
+needs_bash = pytest.mark.skipif(
+    BASH is None or os.name == "nt", reason="needs bash on a POSIX system"
+)
+
+
+@needs_bash
+def test_release_step_passes_notice(tmp_path):
+    """with the notice, the release notes start with it and the generated
+    notes stay below it"""
+    args = run_release_step(tmp_path, with_notice=True)
+    assert args == GH_ARGS + ["--notes-file", ".github/release-notice.md"]
+
+
+@needs_bash
+def test_release_step_without_notice(tmp_path):
+    """without the notice, the release is made as before it was added, so
+    deleting it once nothing is pending does not break releases"""
+    assert run_release_step(tmp_path, with_notice=False) == GH_ARGS
 
 
 @pytest.mark.parametrize("change", sorted(NOTICE_CHANGES))
