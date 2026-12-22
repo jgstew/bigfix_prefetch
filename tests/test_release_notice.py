@@ -23,7 +23,11 @@ WORKFLOW = os.path.join(REPO_DIR, ".github", "workflows", "tag_and_release.yaml"
 # each change the notice must name: a description and the patterns that
 # must all appear in the notice
 NOTICE_CHANGES = {
-    "minimum Python becomes 3.11 (#43)": [r"Python", r"\b3\.11\b", r"#43\b"],
+    "minimum Python becomes 3.11.5 (#43)": [
+        r"Python",
+        r"\b3\.11\.5 or newer\b",
+        r"#43\b",
+    ],
     "repo renamed jgstew/bigfix_prefetch to jgstew/bigfix-prefetch (#20)": [
         r"jgstew/bigfix_prefetch\b",
         r"jgstew/bigfix-prefetch\b",
